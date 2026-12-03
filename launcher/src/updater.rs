@@ -31,10 +31,39 @@ fn describe(e: ureq::Error) -> String {
     }
 }
 
+/// Texte d'une release sans les lignes techniques (« Co-Authored-By: … »), ni lignes vides en trop.
+fn clean_notes(body: &str) -> String {
+    let lines: Vec<&str> = body
+        .lines()
+        .map(str::trim_end)
+        .filter(|l| !l.trim_start().to_ascii_lowercase().starts_with("co-authored-by:"))
+        .collect();
+    let mut out = String::new();
+    let mut blank = false;
+    for l in lines {
+        if l.trim().is_empty() {
+            blank = !out.is_empty();
+            continue;
+        }
+        if blank {
+            out.push('\n');
+            blank = false;
+        }
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(l);
+    }
+    out
+}
+
 /// Dernière release du dépôt `propriétaire/nom` contenant le fichier `asset`.
+/// Ses notes réunissent les nouveautés de **toutes** les releases parues depuis `installed`
+/// (la version installée), de la plus récente à la plus ancienne : rien n'est oublié
+/// quand plusieurs versions ont été publiées entre deux mises à jour.
 /// `Ok(None)` : le dépôt n'a encore publié aucune version.
-pub fn latest(repo: &str, asset: &str) -> Result<Option<Release>, String> {
-    let url = format!("https://api.github.com/repos/{repo}/releases/latest");
+pub fn latest(repo: &str, asset: &str, installed: &str) -> Result<Option<Release>, String> {
+    let url = format!("https://api.github.com/repos/{repo}/releases?per_page=30");
     let resp = match agent().get(&url).set("Accept", "application/vnd.github+json").call() {
         Ok(r) => r,
         Err(ureq::Error::Status(404, _)) => return Ok(None),
@@ -42,17 +71,56 @@ pub fn latest(repo: &str, asset: &str) -> Result<Option<Release>, String> {
     };
     let v: serde_json::Value =
         serde_json::from_reader(resp.into_reader()).map_err(|e| format!("Réponse de GitHub illisible ({e})."))?;
-    let tag = v["tag_name"].as_str().unwrap_or_default().to_string();
-    let file = v["assets"]
+    let releases: Vec<&serde_json::Value> = v
+        .as_array()
+        .map(|a| a.iter().filter(|r| !r["draft"].as_bool().unwrap_or(false) && !r["prerelease"].as_bool().unwrap_or(false)).collect())
+        .unwrap_or_default();
+    let Some(newest) = releases.first() else { return Ok(None) };
+    let tag = newest["tag_name"].as_str().unwrap_or_default().to_string();
+    let file = newest["assets"]
         .as_array()
         .and_then(|a| a.iter().find(|x| x["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(asset))))
         .ok_or_else(|| format!("La version {tag} ne contient pas {asset}."))?;
+
+    // Nouveautés cumulées depuis la version installée (toutes les releases listées si elle est introuvable).
+    let mut sections = Vec::new();
+    for r in &releases {
+        let t = r["tag_name"].as_str().unwrap_or_default();
+        if !installed.is_empty() && t == installed {
+            break;
+        }
+        let body = clean_notes(r["body"].as_str().unwrap_or_default());
+        if !body.is_empty() {
+            sections.push(if releases.len() > 1 { format!("[{t}]\n{body}") } else { body });
+        }
+    }
     Ok(Some(Release {
         tag,
-        notes: v["body"].as_str().unwrap_or_default().trim().to_string(),
+        notes: sections.join("\n\n"),
         url: file["browser_download_url"].as_str().unwrap_or_default().to_string(),
         size: file["size"].as_u64().unwrap_or(0),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clean_notes;
+
+    #[test]
+    fn notes_sans_co_auteur() {
+        let body = "Titre\n\n- point 1\n- point 2\n\nCo-Authored-By: Claude <x@y>\n";
+        assert_eq!(clean_notes(body), "Titre\n\n- point 1\n- point 2");
+    }
+
+    /// Vraies releases de La Taverne (réseau) : `cargo test -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn nouveautes_cumulees_jdr() {
+        let r = super::latest("GoldeneGame/JDR", "LaTaverne.exe", "v1.0.0-5").unwrap().unwrap();
+        println!("{} :\n{}", r.tag, r.notes);
+        assert!(!r.notes.is_empty() && !r.notes.contains("Co-Authored-By"));
+        assert!(!r.notes.contains("[v1.0.0-5]"), "la version installée ne doit pas être annoncée");
+    }
 }
 
 /// Télécharge la release dans `dir` et renvoie le chemin de l'exécutable installé.

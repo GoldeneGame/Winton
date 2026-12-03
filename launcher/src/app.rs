@@ -134,6 +134,8 @@ enum Modal {
     Missing(String),
     AlreadyRunning(String),
     Message(String, String),
+    /// Nouveautés de toutes les mises à jour disponibles, avant de les installer.
+    Updates,
 }
 
 enum Action {
@@ -517,8 +519,10 @@ impl LauncherApp {
             }
             self.updates.entry(g.id.clone()).or_insert(Upd::Checking);
             let (id, repo, asset, tx, ctx) = (g.id.clone(), src.repo.clone(), src.asset.clone(), self.upd_tx.clone(), ctx.clone());
+            // version installée : les notes réunissent tout ce qui a été publié depuis
+            let installed = if g.installed() { src.version.clone() } else { String::new() };
             std::thread::spawn(move || {
-                let _ = tx.send(UpdMsg::Checked(id, updater::latest(&repo, &asset)));
+                let _ = tx.send(UpdMsg::Checked(id, updater::latest(&repo, &asset, &installed)));
                 ctx.request_repaint();
             });
         }
@@ -952,28 +956,17 @@ impl LauncherApp {
             ui.add_space(12.0);
             return;
         }
-        let mut lines = Vec::new();
-        for g in self.data.games.iter().filter(|g| g.installed()) {
-            if let Some(Upd::Available(r)) = self.updates.get(&g.id) {
-                let mut line = format!("• {} → {}", g.name, r.tag);
-                if !r.notes.is_empty() {
-                    line.push_str(&format!("\n   {}", r.notes.lines().next().unwrap_or_default()));
-                }
-                lines.push((g.id.clone(), line));
-            }
-        }
-        if lines.is_empty() {
+        let pending = self.pending_updates();
+        if pending.is_empty() {
             return;
         }
         let hover = format!(
-            "Nouveautés disponibles :\n{}\n\nTa configuration et tes parties sont conservées.",
-            lines.iter().map(|(_, l)| l.as_str()).collect::<Vec<_>>().join("\n")
+            "Mises à jour disponibles :\n{}\n\nClique pour voir toutes les nouveautés avant d'installer.\nTa configuration et tes parties sont conservées.",
+            pending.iter().map(|(_, name, r)| format!("• {name} → {}", r.tag)).collect::<Vec<_>>().join("\n")
         );
         let button = theme::filled_button("⟳  Mettre à jour Winton", GOLD).min_size(vec2(0.0, 36.0));
         if ui.add(button).on_hover_text(hover).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-            for (id, _) in lines {
-                self.actions.push(Action::Update(id));
-            }
+            self.modal = Modal::Updates;
         }
         ui.add_space(8.0);
     }
@@ -1211,6 +1204,7 @@ impl LauncherApp {
                 let (title, text) = (title.clone(), text.clone());
                 self.message(ctx, &title, &text)
             }
+            Modal::Updates => self.updates_window(ctx),
         };
         if keep && matches!(self.modal, Modal::None) {
             self.modal = modal;
@@ -1246,6 +1240,83 @@ impl LauncherApp {
             return false;
         }
         !cancelled
+    }
+
+    /// Jeux installés pour lesquels une nouvelle version est disponible : (id, nom, release).
+    fn pending_updates(&self) -> Vec<(String, String, Release)> {
+        self.data
+            .games
+            .iter()
+            .filter(|g| g.installed())
+            .filter_map(|g| match self.updates.get(&g.id) {
+                Some(Upd::Available(r)) => Some((g.id.clone(), g.name.clone(), r.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Fenêtre « Nouveautés » : tout ce qui a changé depuis la version installée, puis installation d'un clic.
+    fn updates_window(&mut self, ctx: &egui::Context) -> bool {
+        let pending = self.pending_updates();
+        if pending.is_empty() {
+            return false;
+        }
+        let (enter, esc) = ctx.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
+        let (mut install, mut keep) = (enter, !esc);
+        modal_window(ctx, "updates", 620.0, |ui| {
+            modal_title(ui, "Nouveautés");
+            ScrollArea::vertical().max_height(420.0).auto_shrink([false, true]).show(ui, |ui| {
+                for (_, name, r) in &pending {
+                    ui.label(RichText::new(format!("{name} → {}", r.tag)).font(heading_font(15.0)).color(GOLD_BRIGHT));
+                    ui.add_space(4.0);
+                    if r.notes.is_empty() {
+                        ui.label(RichText::new("Pas de détail pour cette version.").color(SUB));
+                    }
+                    for line in r.notes.lines() {
+                        let t = line.trim();
+                        if t.is_empty() {
+                            ui.add_space(6.0);
+                        } else if t.starts_with('[') && t.ends_with(']') {
+                            // une release parmi celles publiées depuis la version installée
+                            ui.add_space(4.0);
+                            ui.label(RichText::new(t.trim_matches(['[', ']'])).color(GOLD).size(12.5));
+                        } else if let Some(rest) = t.strip_prefix("- ") {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.add_space(14.0);
+                                ui.label(RichText::new(format!("•  {rest}")).color(TEXT));
+                            });
+                        } else if line.starts_with(' ') {
+                            // suite d'une puce sur plusieurs lignes
+                            ui.horizontal_wrapped(|ui| {
+                                ui.add_space(30.0);
+                                ui.label(RichText::new(t).color(TEXT));
+                            });
+                        } else {
+                            ui.label(RichText::new(t).color(TEXT).strong());
+                        }
+                    }
+                    ui.add_space(12.0);
+                }
+            });
+            ui.add_space(8.0);
+            ui.label(RichText::new("Ta configuration et tes parties sont conservées.").color(SUB).size(12.5));
+            ui.add_space(12.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.add(theme::filled_button("Mettre à jour maintenant", GOLD).min_size(vec2(190.0, 36.0))).clicked() {
+                    install = true;
+                }
+                if ui.add(Button::new("Plus tard").min_size(vec2(110.0, 36.0))).clicked() {
+                    keep = false;
+                }
+            });
+        });
+        if install && keep {
+            for (id, _, _) in pending {
+                self.actions.push(Action::Update(id));
+            }
+            return false;
+        }
+        keep
     }
 
     fn message(&mut self, ctx: &egui::Context, title: &str, text: &str) -> bool {
