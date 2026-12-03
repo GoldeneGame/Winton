@@ -2,6 +2,10 @@
 
 Les nouveautés de chaque version sont affichées dans le launcher avant la mise à jour.
 
+## 1.1.2
+- Avant de mettre à jour La Taverne, une fenêtre « Nouveautés » affiche tout ce qui a changé depuis la version installée, même quand plusieurs versions sont sorties entre-temps.
+- « Mettre à jour maintenant » ou « Plus tard » : la mise à jour ne démarre plus sans avoir vu les nouveautés.
+
 ## 1.1.1
 - La Taverne, installée et mise à jour par Winton, ne peut plus être retirée du launcher ni voir ses chemins modifiés (boutons, clic droit, F2 et Suppr).
 
