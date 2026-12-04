@@ -2,6 +2,10 @@
 
 Les nouveautés de chaque version sont affichées dans le launcher avant la mise à jour.
 
+## 1.2.0
+- Nouveau jeu : **La Nuit des Loups**, un loup-garou en ligne. Winton l'installe et le tient à jour, comme La Taverne.
+- « Héberger la partie (hôte) » pour celui qui lance la partie, « Rejoindre une partie » pour les joueurs (lien envoyé par l'hôte).
+
 ## 1.1.2
 - Avant de mettre à jour La Taverne, une fenêtre « Nouveautés » affiche tout ce qui a changé depuis la version installée, même quand plusieurs versions sont sorties entre-temps.
 - « Mettre à jour maintenant » ou « Plus tard » : la mise à jour ne démarre plus sans avoir vu les nouveautés.

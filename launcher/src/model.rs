@@ -49,17 +49,27 @@ pub struct Managed {
     pub name: &'static str,
     /// Jeu hébergé par un joueur (le MJ) : les autres le rejoignent par un lien, sans lancer l'exe.
     pub joinable: bool,
+    /// Qui héberge la partie, pour les textes : (« MJ », « le MJ », « au MJ »).
+    pub host: (&'static str, &'static str, &'static str),
 }
 
-pub const MANAGED: &[Managed] =
-    &[Managed { repo: "GoldeneGame/JDR", asset: "LaTaverne.exe", name: "La Taverne", joinable: true }];
+pub const MANAGED: &[Managed] = &[
+    Managed { repo: "GoldeneGame/JDR", asset: "LaTaverne.exe", name: "La Taverne", joinable: true, host: ("MJ", "le MJ", "au MJ") },
+    Managed {
+        repo: "GoldeneGame/Loup-Garou",
+        asset: "LoupGarou.exe",
+        name: "La Nuit des Loups",
+        joinable: true,
+        host: ("hôte", "l'hôte", "à l'hôte"),
+    },
+];
 
 /// Normalise un lien de partie collé par le joueur. Seules les adresses web sont acceptées
 /// (jamais file://, ni un chemin d'exe) : le lien est ouvert dans le navigateur par défaut.
 pub fn parse_join_url(input: &str) -> Result<String, String> {
     let s = input.trim().trim_matches(|c| c == '"' || c == '\'' || c == '<' || c == '>').trim();
     if s.is_empty() {
-        return Err("Colle le lien envoyé par le MJ.".into());
+        return Err("Colle le lien de la partie.".into());
     }
     let lower = s.to_ascii_lowercase();
     let url = if lower.starts_with("https://") || lower.starts_with("http://") {
@@ -123,9 +133,20 @@ impl Default for Game {
 }
 
 impl Game {
-    /// Jeu en ligne qu'on peut rejoindre par un lien (La Taverne).
+    /// Jeu en ligne qu'on peut rejoindre par un lien (La Taverne, La Nuit des Loups).
     pub fn joinable(&self) -> bool {
-        self.source.as_ref().is_some_and(|s| MANAGED.iter().any(|m| m.joinable && m.repo.eq_ignore_ascii_case(&s.repo)))
+        self.managed().is_some_and(|m| m.joinable)
+    }
+
+    /// Fiche du jeu géré par Winton dont ce jeu provient.
+    pub fn managed(&self) -> Option<&'static Managed> {
+        let s = self.source.as_ref()?;
+        MANAGED.iter().find(|m| m.repo.eq_ignore_ascii_case(&s.repo))
+    }
+
+    /// Qui héberge la partie (« MJ », « le MJ », « au MJ ») : MJ pour un JDR, hôte sinon.
+    pub fn host(&self) -> (&'static str, &'static str, &'static str) {
+        self.managed().map(|m| m.host).unwrap_or(("MJ", "le MJ", "au MJ"))
     }
 
     pub fn full_path(&self) -> String {

@@ -830,22 +830,26 @@ impl LauncherApp {
                         let downloading = matches!(self.updates.get(&g.id), Some(Upd::Downloading { .. }));
                         if g.joinable() {
                             // Joueurs : on ouvre le lien du MJ. MJ : on lance le serveur (l'exe).
-                            let join = theme::grand_button(ui, vec2(w, 54.0), "Rejoindre une partie", PLAY)
-                                .on_hover_text("Colle le lien envoyé par le MJ : la partie s'ouvre dans ton navigateur.\nRien n'est installé ni lancé sur ce PC.");
+                            let (hote, le_hote, au_hote) = g.host();
+                            let join = theme::grand_button(ui, vec2(w, 54.0), "Rejoindre une partie", PLAY).on_hover_text(format!(
+                                "Colle le lien envoyé par {le_hote} : la partie s'ouvre dans ton navigateur.\nRien n'est installé ni lancé sur ce PC."
+                            ));
                             if join.clicked() {
                                 self.actions.push(Action::AskJoin(g.id.clone()));
                             }
                             ui.add_space(8.0);
                             let text = if running {
-                                "Partie hébergée — en cours"
+                                "Partie hébergée — en cours".to_string()
                             } else if !installed {
-                                if downloading { "Installation…" } else { "Installer pour héberger (MJ)" }
+                                if downloading { "Installation…".to_string() } else { format!("Installer pour héberger ({hote})") }
                             } else {
-                                "Héberger la partie (MJ)"
+                                format!("Héberger la partie ({hote})")
                             };
                             let host = ui
-                                .add(theme::filled_button(text, if running { RUNNING } else { ACCENT }).min_size(vec2(w, 38.0)))
-                                .on_hover_text("Réservé au MJ : ton PC devient le serveur de la partie.\nEnvoie ensuite le lien affiché aux joueurs.");
+                                .add(theme::filled_button(&text, if running { RUNNING } else { ACCENT }).min_size(vec2(w, 38.0)))
+                                .on_hover_text(format!(
+                                    "Réservé {au_hote} : ton PC devient le serveur de la partie.\nEnvoie ensuite le lien affiché aux joueurs."
+                                ));
                             if host.clicked() && !downloading {
                                 self.actions.push(Action::Launch(g.id.clone()));
                             }
@@ -1153,6 +1157,7 @@ impl LauncherApp {
             self.actions.push(Action::Select(id.clone()));
         }
         let joinable = self.data.games[index].joinable();
+        let heberger = format!("Héberger la partie ({})", self.data.games[index].host().0);
         let locked = self.data.games[index].source.is_some();
         resp.context_menu(|ui| {
             if joinable && ui.button("Rejoindre une partie…").clicked() {
@@ -1160,7 +1165,7 @@ impl LauncherApp {
                 ui.close_menu();
             }
             let mut items = vec![
-                (if joinable { "Héberger la partie (MJ)" } else { "Jouer" }, Action::Launch(id.clone())),
+                (if joinable { heberger.as_str() } else { "Jouer" }, Action::Launch(id.clone())),
                 ("Modifier…", Action::Edit(id.clone())),
                 ("Ouvrir l'emplacement du jeu", Action::Folder(id.clone())),
                 ("Retirer du launcher", Action::ConfirmRemove(id.clone())),
@@ -1339,11 +1344,12 @@ impl LauncherApp {
         let mut keep = !esc;
         let mut go = enter;
         let name = self.game(&f.id).map(|g| g.name.clone()).unwrap_or_default();
+        let (_, le_hote, au_hote) = self.game(&f.id).map(Game::host).unwrap_or(("MJ", "le MJ", "au MJ"));
         modal_window(ctx, "join", 520.0, |ui| {
             modal_title(ui, "Rejoindre une partie");
             ui.label(
                 RichText::new(format!(
-                    "Colle le lien de la partie « {name} » envoyé par le MJ (Discord, SMS…).\n\
+                    "Colle le lien de la partie « {name} » envoyé par {le_hote} (Discord, SMS…).\n\
                      Elle s'ouvrira dans ton navigateur : ton PC n'héberge rien."
                 ))
                 .color(TEXT),
@@ -1363,7 +1369,7 @@ impl LauncherApp {
                 f.error.clear();
             }
             ui.label(
-                RichText::new("Le lien change à chaque séance : demande le nouveau au MJ s'il ne marche plus.")
+                RichText::new(format!("Le lien change à chaque séance : demande le nouveau {au_hote} s'il ne marche plus."))
                     .color(SUB)
                     .size(12.5),
             );
