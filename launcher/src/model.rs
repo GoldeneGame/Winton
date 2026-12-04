@@ -7,6 +7,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::RwLock;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
@@ -42,31 +43,87 @@ pub struct Source {
     pub version: String,
 }
 
-/// Jeux que Winton récupère et tient à jour tout seul.
+/// Jeux que Winton récupère et tient à jour tout seul (une entrée de `jeux.json`).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Managed {
-    pub repo: &'static str,
-    pub asset: &'static str,
-    pub name: &'static str,
+    /// Dépôt GitHub « propriétaire/nom » dont les releases contiennent le jeu.
+    pub repo: String,
+    /// Fichier de la release à installer (ex. LoupGarou.exe).
+    pub asset: String,
+    pub name: String,
     /// Jeu hébergé par un joueur (le MJ) : les autres le rejoignent par un lien, sans lancer l'exe.
+    #[serde(default)]
     pub joinable: bool,
     /// Qui héberge la partie, pour les textes : (« MJ », « le MJ », « au MJ »).
-    pub host: (&'static str, &'static str, &'static str),
+    #[serde(default = "default_host")]
+    pub host: (String, String, String),
     /// Numéro de release (tag « vX.Y.Z-N ») à partir duquel l'exe sait ouvrir la partie d'un autre
     /// dans sa propre fenêtre : `Jeu.exe --rejoindre <lien>`. Avant, ou si None : navigateur.
+    #[serde(default)]
     pub window_join_from: Option<u32>,
 }
 
-pub const MANAGED: &[Managed] = &[
-    Managed { repo: "GoldeneGame/JDR", asset: "LaTaverne.exe", name: "La Taverne", joinable: true, host: ("MJ", "le MJ", "au MJ"), window_join_from: Some(10) },
-    Managed {
-        repo: "GoldeneGame/Loup-Garou",
-        asset: "LoupGarou.exe",
-        name: "La Nuit des Loups",
-        joinable: true,
-        host: ("hôte", "l'hôte", "à l'hôte"),
-        window_join_from: Some(7),
-    },
-];
+fn default_host() -> (String, String, String) {
+    ("MJ".into(), "le MJ".into(), "au MJ".into())
+}
+
+/// Liste des jeux gérés : `jeux.json` à la racine du dépôt Winton (branche main).
+/// Winton la relit à chaque vérification des mises à jour : un nouveau jeu y apparaît
+/// chez tout le monde sans nouvelle version du launcher.
+pub const CATALOGUE_URL: &str = "https://raw.githubusercontent.com/GoldeneGame/Winton/main/jeux.json";
+/// Copie intégrée au launcher, utilisée tant que la liste en ligne n'a jamais pu être lue.
+const BUILTIN_CATALOGUE: &str = include_str!("../../jeux.json");
+
+static CATALOGUE: RwLock<Vec<Managed>> = RwLock::new(Vec::new());
+
+/// Lit une liste de jeux ; `None` si elle est illisible, vide ou incomplète.
+pub fn parse_catalogue(text: &str) -> Option<Vec<Managed>> {
+    let list: Vec<Managed> = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+    let valid = |m: &Managed| {
+        let mut parts = m.repo.split('/');
+        let repo_ok = matches!((parts.next(), parts.next(), parts.next()), (Some(a), Some(b), None) if !a.is_empty() && !b.is_empty());
+        // L'asset devient un nom de fichier dans WintonData\jeux : pas de chemin.
+        let asset_ok = m.asset.to_ascii_lowercase().ends_with(".exe") && !m.asset.contains(['/', '\\', ':']) && !m.asset.starts_with('.');
+        repo_ok && asset_ok && !m.name.trim().is_empty()
+    };
+    (!list.is_empty() && list.iter().all(valid)).then_some(list)
+}
+
+/// Jeux gérés connus en ce moment (liste en ligne, sa copie locale, ou celle intégrée).
+pub fn catalogue() -> Vec<Managed> {
+    let current = CATALOGUE.read().map(|c| c.clone()).unwrap_or_default();
+    if current.is_empty() {
+        parse_catalogue(BUILTIN_CATALOGUE).unwrap_or_default()
+    } else {
+        current
+    }
+}
+
+/// Remplace la liste des jeux gérés. Renvoie true si elle a changé.
+pub fn set_catalogue(list: Vec<Managed>) -> bool {
+    let Ok(mut c) = CATALOGUE.write() else { return false };
+    if *c == list {
+        return false;
+    }
+    *c = list;
+    true
+}
+
+/// Télécharge `jeux.json` (à appeler depuis un thread).
+pub fn fetch_catalogue() -> Result<Vec<Managed>, String> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(std::time::Duration::from_secs(10))
+        .timeout_read(std::time::Duration::from_secs(20))
+        .user_agent("Winton")
+        .build();
+    let text = agent
+        .get(CATALOGUE_URL)
+        .call()
+        .map_err(|e| format!("Liste des jeux injoignable ({e})."))?
+        .into_string()
+        .map_err(|e| format!("Liste des jeux illisible ({e})."))?;
+    parse_catalogue(&text).ok_or_else(|| "Liste des jeux invalide.".into())
+}
 
 /// Normalise un lien de partie collé par le joueur. Seules les adresses web sont acceptées
 /// (jamais file://, ni un chemin d'exe) : le lien est ouvert dans le navigateur par défaut.
@@ -99,19 +156,19 @@ pub fn parse_join_url(input: &str) -> Result<String, String> {
 /// (même nom d'exe) est rattaché à son dépôt plutôt que dupliqué. Renvoie true si quelque chose a changé.
 pub fn attach_managed(data: &mut LauncherData) -> bool {
     let mut changed = false;
-    for m in MANAGED {
-        let known = data.games.iter().any(|g| g.source.as_ref().is_some_and(|s| s.repo.eq_ignore_ascii_case(m.repo)));
-        if known || data.removed_managed.iter().any(|r| r.eq_ignore_ascii_case(m.repo)) {
+    for m in catalogue() {
+        let known = data.games.iter().any(|g| g.source.as_ref().is_some_and(|s| s.repo.eq_ignore_ascii_case(&m.repo)));
+        if known || data.removed_managed.iter().any(|r| r.eq_ignore_ascii_case(&m.repo)) {
             continue;
         }
-        let source = Source { repo: m.repo.into(), asset: m.asset.into(), version: String::new() };
+        let source = Source { repo: m.repo.clone(), asset: m.asset.clone(), version: String::new() };
         let same_exe = data.games.iter_mut().find(|g| {
             g.source.is_none()
-                && Path::new(&g.path).file_name().is_some_and(|f| f.to_string_lossy().eq_ignore_ascii_case(m.asset))
+                && Path::new(&g.path).file_name().is_some_and(|f| f.to_string_lossy().eq_ignore_ascii_case(&m.asset))
         });
         match same_exe {
             Some(g) => g.source = Some(source),
-            None => data.games.push(Game { name: m.name.into(), source: Some(source), ..Default::default() }),
+            None => data.games.push(Game { name: m.name.clone(), source: Some(source), ..Default::default() }),
         }
         changed = true;
     }
@@ -143,14 +200,14 @@ impl Game {
     }
 
     /// Fiche du jeu géré par Winton dont ce jeu provient.
-    pub fn managed(&self) -> Option<&'static Managed> {
+    pub fn managed(&self) -> Option<Managed> {
         let s = self.source.as_ref()?;
-        MANAGED.iter().find(|m| m.repo.eq_ignore_ascii_case(&s.repo))
+        catalogue().into_iter().find(|m| m.repo.eq_ignore_ascii_case(&s.repo))
     }
 
     /// Qui héberge la partie (« MJ », « le MJ », « au MJ ») : MJ pour un JDR, hôte sinon.
-    pub fn host(&self) -> (&'static str, &'static str, &'static str) {
-        self.managed().map(|m| m.host).unwrap_or(("MJ", "le MJ", "au MJ"))
+    pub fn host(&self) -> (String, String, String) {
+        self.managed().map(|m| m.host).unwrap_or_else(default_host)
     }
 
     /// Le jeu installé ouvre la partie d'un autre dans sa propre fenêtre (sinon : navigateur).
@@ -360,6 +417,20 @@ impl Store {
         self.dir.join("covers")
     }
 
+    /// Dernière liste des jeux lue en ligne (WintonData\jeux.json), pour démarrer sans connexion.
+    pub fn load_catalogue(&self) -> Option<Vec<Managed>> {
+        parse_catalogue(&fs::read_to_string(self.dir.join("jeux.json")).ok()?)
+    }
+
+    pub fn save_catalogue(&self, list: &[Managed]) {
+        if let Ok(json) = serde_json::to_string_pretty(list) {
+            let tmp = self.dir.join("jeux.json.tmp");
+            if fs::write(&tmp, json).is_ok() {
+                let _ = fs::rename(&tmp, self.dir.join("jeux.json"));
+            }
+        }
+    }
+
     /// Dossier d'installation d'un jeu géré : WintonData\jeux\<nom du dépôt>.
     pub fn game_dir(&self, repo: &str) -> PathBuf {
         self.dir.join("jeux").join(repo.rsplit('/').next().unwrap_or(repo))
@@ -463,6 +534,24 @@ mod date {
 #[cfg(test)]
 mod tests {
     use super::parse_join_url as p;
+
+    #[test]
+    fn liste_des_jeux() {
+        let builtin = super::parse_catalogue(super::BUILTIN_CATALOGUE).expect("jeux.json du dépôt invalide");
+        assert!(builtin.iter().any(|m| m.repo == "GoldeneGame/Loup-Garou" && m.asset == "LoupGarou.exe"));
+        let jdr = builtin.iter().find(|m| m.repo == "GoldeneGame/JDR").unwrap();
+        assert_eq!(jdr.host.1, "le MJ");
+        assert_eq!(jdr.window_join_from, Some(10));
+        // Champs facultatifs
+        let min = super::parse_catalogue(r#"[{"repo":"a/b","asset":"Jeu.exe","name":"Jeu"}]"#).unwrap();
+        assert!(!min[0].joinable && min[0].host.0 == "MJ" && min[0].window_join_from.is_none());
+        // Listes refusées : vide, illisible, chemin dans l'asset, dépôt mal formé
+        assert!(super::parse_catalogue("[]").is_none());
+        assert!(super::parse_catalogue("pas du json").is_none());
+        assert!(super::parse_catalogue(r#"[{"repo":"a/b","asset":"..\\..\\Winton.exe","name":"x"}]"#).is_none());
+        assert!(super::parse_catalogue(r#"[{"repo":"a/b","asset":"jeu.zip","name":"x"}]"#).is_none());
+        assert!(super::parse_catalogue(r#"[{"repo":"ab","asset":"Jeu.exe","name":"x"}]"#).is_none());
+    }
 
     #[test]
     fn liens_de_partie() {

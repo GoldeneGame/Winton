@@ -58,6 +58,8 @@ enum UpdMsg {
     /// Winton lui-même : nouvelle version trouvée (ou non), puis installée.
     SelfChecked(Result<Option<Release>, String>),
     SelfInstalled(String, Result<std::path::PathBuf, String>),
+    /// Liste des jeux gérés relue en ligne (jeux.json).
+    Catalogue(Result<Vec<model::Managed>, String>),
 }
 
 /// Id réservé à Winton dans la liste des mises à jour (fenêtre « Nouveautés », actions).
@@ -198,6 +200,9 @@ impl LauncherApp {
         theme::setup(&cc.egui_ctx);
         let store = Store::new();
         let (mut data, warning) = store.load();
+        if let Some(list) = store.load_catalogue() {
+            model::set_catalogue(list);
+        }
         if warning.is_none() && model::attach_managed(&mut data) {
             let _ = store.save(&data);
         }
@@ -547,6 +552,13 @@ impl LauncherApp {
     /// Interroge GitHub pour chaque jeu géré (en arrière-plan).
     fn check_updates(&mut self, ctx: &egui::Context) {
         self.last_check = Some(Instant::now());
+        {
+            let (tx, ctx) = (self.upd_tx.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                let _ = tx.send(UpdMsg::Catalogue(model::fetch_catalogue()));
+                ctx.request_repaint();
+            });
+        }
         if updater::self_update_enabled() && !matches!(self.self_upd, Some(Upd::Downloading { .. })) && self.restart_to.is_none() {
             let (tx, ctx) = (self.upd_tx.clone(), ctx.clone());
             std::thread::spawn(move || {
@@ -573,6 +585,16 @@ impl LauncherApp {
     fn poll_updates(&mut self) {
         while let Ok(msg) = self.upd_rx.try_recv() {
             match msg {
+                // Liste en ligne injoignable : on garde celle qu'on a.
+                UpdMsg::Catalogue(Err(_)) => {}
+                UpdMsg::Catalogue(Ok(list)) => {
+                    self.store.save_catalogue(&list);
+                    if model::set_catalogue(list) && model::attach_managed(&mut self.data) {
+                        // Nouveau jeu : on cherche tout de suite sa version à installer.
+                        self.save();
+                        self.last_check = None;
+                    }
+                }
                 UpdMsg::SelfChecked(result) => {
                     if matches!(self.self_upd, Some(Upd::Downloading { .. })) || self.restart_to.is_some() {
                         continue;
@@ -1453,7 +1475,7 @@ impl LauncherApp {
         let mut keep = !esc;
         let mut go = enter;
         let name = self.game(&f.id).map(|g| g.name.clone()).unwrap_or_default();
-        let (_, le_hote, au_hote) = self.game(&f.id).map(Game::host).unwrap_or(("MJ", "le MJ", "au MJ"));
+        let (_, le_hote, au_hote) = self.game(&f.id).map(Game::host).unwrap_or_else(|| ("MJ".into(), "le MJ".into(), "au MJ".into()));
         let ou = if self.game(&f.id).is_some_and(Game::window_join) { "dans la fenêtre du jeu" } else { "dans ton navigateur" };
         modal_window(ctx, "join", 520.0, |ui| {
             modal_title(ui, "Rejoindre une partie");

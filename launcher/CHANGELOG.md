@@ -2,6 +2,10 @@
 
 Les nouveautés de chaque version sont affichées dans le launcher avant la mise à jour.
 
+## 1.2.5
+- La liste des jeux est lue en ligne : un nouveau jeu apparaît dans Winton dès qu'il est ajouté, sans attendre une nouvelle version du launcher.
+- Sans connexion, Winton garde la dernière liste connue.
+
 ## 1.2.4
 - Winton se met à jour tout seul : quand une nouvelle version sort, il la propose avec ses nouveautés, l'installe d'un clic et redémarre dessus.
 - Chaque mise à jour de Winton est vérifiée (signature) avant d'être installée : une version altérée est refusée.

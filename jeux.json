@@ -1,0 +1,18 @@
+[
+  {
+    "repo": "GoldeneGame/JDR",
+    "asset": "LaTaverne.exe",
+    "name": "La Taverne",
+    "joinable": true,
+    "host": ["MJ", "le MJ", "au MJ"],
+    "window_join_from": 10
+  },
+  {
+    "repo": "GoldeneGame/Loup-Garou",
+    "asset": "LoupGarou.exe",
+    "name": "La Nuit des Loups",
+    "joinable": true,
+    "host": ["hôte", "l'hôte", "à l'hôte"],
+    "window_join_from": 7
+  }
+]

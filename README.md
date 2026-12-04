@@ -26,7 +26,8 @@ Les sauvegardes des jeux sont rangées ailleurs (La Taverne : `%APPDATA%\LaTaver
 ## Organisation du dépôt
 
 ```
-catalogue.json            liste des jeux proposés par le launcher (id, nom, exe à lancer)
+jeux.json                 jeux que Winton installe et tient à jour (relu en ligne, branche main)
+catalogue.json            ancienne liste, lue seulement par le tout premier Launcher.exe 1.0
 launcher/                 le launcher (Rust + egui)
 jeux/la-taverne/          La Taverne (Node.js, compilée en un seul .exe)
 scripts/release.ps1       publier une nouvelle version
@@ -49,10 +50,21 @@ scripts/release.ps1       publier une nouvelle version
 
 ### Ajouter un nouveau jeu
 
-1. Mets ses sources dans `jeux/<id>/` avec un `package.json` (champ `version`) dont `npm run build`
-   produit le jeu dans `dist/`, et un `CHANGELOG.md`.
-2. Ajoute-le dans `catalogue.json` : `{ "id": "<id>", "name": "Nom affiché", "exe": "Jeu.exe" }`.
-3. Publie-le : `.\scripts\release.ps1 <id> 1.0.0`.
+Le jeu vit dans son propre dépôt GitHub, dont chaque release contient l'exe (ex. `GoldeneGame/Loup-Garou`, release `v1.0.0-8`
+qui contient `LoupGarou.exe`). Pour qu'il apparaisse dans Winton chez tout le monde :
+
+1. Ajoute-le dans `jeux.json` :
+   ```json
+   { "repo": "GoldeneGame/MonJeu", "asset": "MonJeu.exe", "name": "Nom affiché",
+     "joinable": true, "host": ["hôte", "l'hôte", "à l'hôte"], "window_join_from": 1 }
+   ```
+   (`joinable`, `host` et `window_join_from` sont facultatifs : jeu en ligne hébergé par un joueur,
+   qui l'héberge, et à partir de quelle release l'exe sait faire `--rejoindre <lien>`.)
+2. Pousse `jeux.json` sur la branche **main** de Winton.
+
+Pas besoin de nouvelle version de Winton : chaque launcher (depuis Winton 1.2.5) relit `jeux.json` au démarrage puis toutes
+les 15 minutes, ajoute le jeu à la section **À installer**, puis propose ses mises à jour dès qu'une
+nouvelle release est publiée dans son dépôt.
 
 Le jeu doit ranger ses sauvegardes **en dehors** de son dossier (ex. `%APPDATA%\<Jeu>`),
 car ce dossier est entièrement remplacé à chaque mise à jour.
