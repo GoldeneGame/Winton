@@ -1,6 +1,6 @@
 {
   "name": "taverne-jdr",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Table de jeu de rôle en ligne (MJ + joueurs), hébergée sur le PC du MJ",
   "main": "server.js",
   "private": true,
