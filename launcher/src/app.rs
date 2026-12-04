@@ -74,6 +74,11 @@ impl TexCache {
         self.get(ctx, "ico", path, win::extract_icon)
     }
 
+    /// Oublie l'icône lue pour ce fichier : un jeu mis à jour a peut-être changé de logo.
+    fn forget_icon(&mut self, path: &str) {
+        self.0.remove(&format!("ico:{path}"));
+    }
+
     fn get(
         &mut self,
         ctx: &egui::Context,
@@ -565,7 +570,9 @@ impl LauncherApp {
                 UpdMsg::Installed(id, tag, result) => match result {
                     Ok(exe) => {
                         if let Some(g) = self.data.games.iter_mut().find(|g| g.id == id) {
+                            self.tex.forget_icon(&g.full_path());
                             g.path = model::make_portable(&exe.to_string_lossy());
+                            self.tex.forget_icon(&g.full_path());
                             if let Some(s) = g.source.as_mut() {
                                 s.version = tag.clone();
                             }
