@@ -836,11 +836,6 @@ impl LauncherApp {
                         ui.label(RichText::new(count).font(heading_font(13.0)).color(SUB));
 
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let add = theme::filled_button("+  Ajouter un jeu", ACCENT).min_size(vec2(0.0, 36.0));
-                            if ui.add(add).on_hover_text("Ctrl+N").clicked() {
-                                self.actions.push(Action::Add(None));
-                            }
-                            ui.add_space(8.0);
                             self.update_button(ui);
                             let resp = ui.add(
                                 TextEdit::singleline(&mut self.search)
@@ -1175,7 +1170,7 @@ impl LauncherApp {
 
     fn empty_state(&self, ui: &mut Ui) {
         let (title, sub) = if self.data.games.is_empty() {
-            ("Ta bibliothèque est vide", "Clique sur « + Ajouter un jeu »\nou glisse un fichier .exe dans cette fenêtre.")
+            ("Ta bibliothèque est vide", "Glisse un fichier .exe dans cette fenêtre\npour l'ajouter (ou Ctrl+N).")
         } else {
             ("Aucun résultat", "Essaie un autre terme de recherche.")
         };
