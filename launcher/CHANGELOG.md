@@ -2,6 +2,9 @@
 
 Les nouveautés de chaque version sont affichées dans le launcher avant la mise à jour.
 
+## 1.2.1
+- La Taverne s'ouvre elle aussi dans sa propre fenêtre de jeu : « Rejoindre une partie » ouvre directement la table du MJ dans le jeu, sans passer par le navigateur.
+
 ## 1.2.0
 - Nouveau jeu : **La Nuit des Loups**, un loup-garou en ligne. Winton l'installe et le tient à jour, comme La Taverne.
 - « Héberger la partie (hôte) » pour celui qui lance la partie, « Rejoindre une partie » pour les joueurs (lien envoyé par l'hôte).

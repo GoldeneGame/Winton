@@ -57,7 +57,7 @@ pub struct Managed {
 }
 
 pub const MANAGED: &[Managed] = &[
-    Managed { repo: "GoldeneGame/JDR", asset: "LaTaverne.exe", name: "La Taverne", joinable: true, host: ("MJ", "le MJ", "au MJ"), window_join_from: None },
+    Managed { repo: "GoldeneGame/JDR", asset: "LaTaverne.exe", name: "La Taverne", joinable: true, host: ("MJ", "le MJ", "au MJ"), window_join_from: Some(10) },
     Managed {
         repo: "GoldeneGame/Loup-Garou",
         asset: "LoupGarou.exe",
