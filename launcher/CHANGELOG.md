@@ -2,6 +2,9 @@
 
 Les nouveautés de chaque version sont affichées dans le launcher avant la mise à jour.
 
+## 1.2.2
+- Le dragon qui traverse la fenêtre change d'allure : une grande wyverne sombre aux ailes membraneuses, cornue et hérissée d'épines, qui crache un vrai jet de flammes.
+
 ## 1.2.1
 - La Taverne s'ouvre elle aussi dans sa propre fenêtre de jeu : « Rejoindre une partie » ouvre directement la table du MJ dans le jeu, sans passer par le navigateur.
 
