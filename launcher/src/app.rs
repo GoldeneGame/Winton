@@ -419,23 +419,24 @@ impl LauncherApp {
             }
         };
 
-        let handle = match win::shell_launch(&target, &g.arguments, dir.as_deref()) {
-            Ok(h) => h,
-            Err(e) => {
-                self.modal = Modal::Message("Erreur".into(), format!("Impossible de lancer « {} » :\n\n{e}", g.name));
-                return;
-            }
-        };
+        if let Err(e) = self.start_tracked(ctx, id, &target, &g.arguments, dir.as_deref()) {
+            self.modal = Modal::Message("Erreur".into(), format!("Impossible de lancer « {} » :\n\n{e}", g.name));
+            return;
+        }
+        self.status = format!("« {} » lancé à {}.", g.name, chrono::Local::now().format("%H:%M"));
+        self.save();
+    }
 
+    /// Lance le jeu et suit son processus (temps de jeu, launcher réduit puis restauré).
+    fn start_tracked(&mut self, ctx: &egui::Context, id: &str, target: &str, args: &str, dir: Option<&str>) -> Result<(), String> {
+        let handle = win::shell_launch(target, args, dir)?;
         self.last_launch = Some((id.to_string(), Instant::now()));
         if let Some(gm) = self.data.games.iter_mut().find(|x| x.id == id) {
             gm.last_played = Some(model::now());
         }
-        self.status = format!("« {} » lancé à {}.", g.name, chrono::Local::now().format("%H:%M"));
-        self.save();
 
         // Pas de processus (lien steam://, raccourci…) : pas de suivi du temps de jeu.
-        let Some(process) = handle else { return };
+        let Some(process) = handle else { return Ok(()) };
 
         *self.running.entry(id.to_string()).or_insert(0) += 1;
         self.running_count.fetch_add(1, SeqCst);
@@ -461,11 +462,12 @@ impl LauncherApp {
             self.minimized_by_us.store(true, SeqCst);
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
         }
+        Ok(())
     }
 
-    /// Ouvre la partie du MJ dans le navigateur : aucun serveur n'est lancé sur ce PC.
-    /// Renvoie true si la fenêtre « Rejoindre » peut se fermer.
-    fn join(&mut self, f: &mut JoinForm) -> bool {
+    /// Ouvre la partie du MJ dans la fenêtre du jeu s'il sait le faire, sinon dans le navigateur :
+    /// aucun serveur n'est lancé sur ce PC. Renvoie true si la fenêtre « Rejoindre » peut se fermer.
+    fn join(&mut self, ctx: &egui::Context, f: &mut JoinForm) -> bool {
         let url = match model::parse_join_url(&f.url) {
             Ok(u) => u,
             Err(e) => {
@@ -473,6 +475,21 @@ impl LauncherApp {
                 return false;
             }
         };
+        // Fenêtre du jeu : `Jeu.exe --rejoindre "<lien>"` (le lien n'a ni espace ni guillemet).
+        if let Some(g) = self.game(&f.id).filter(|g| g.window_join()).cloned() {
+            let target = g.full_path();
+            let dir = Path::new(&target).parent().map(|p| p.to_string_lossy().to_string());
+            if let Err(e) = self.start_tracked(ctx, &f.id, &target, &format!("--rejoindre \"{url}\""), dir.as_deref()) {
+                f.error = format!("Impossible d'ouvrir le jeu : {e}");
+                return false;
+            }
+            if let Some(gm) = self.data.games.iter_mut().find(|x| x.id == f.id) {
+                gm.join_url = url;
+            }
+            self.status = format!("Partie de « {} » ouverte.", g.name);
+            self.save();
+            return true;
+        }
         if let Err(e) = win::shell_launch(&url, "", None) {
             f.error = format!("Impossible d'ouvrir le navigateur : {e}");
             return false;
@@ -831,15 +848,16 @@ impl LauncherApp {
                         if g.joinable() {
                             // Joueurs : on ouvre le lien du MJ. MJ : on lance le serveur (l'exe).
                             let (hote, le_hote, au_hote) = g.host();
+                            let ou = if g.window_join() { "dans la fenêtre du jeu" } else { "dans ton navigateur" };
                             let join = theme::grand_button(ui, vec2(w, 54.0), "Rejoindre une partie", PLAY).on_hover_text(format!(
-                                "Colle le lien envoyé par {le_hote} : la partie s'ouvre dans ton navigateur.\nRien n'est installé ni lancé sur ce PC."
+                                "Colle le lien envoyé par {le_hote} : la partie s'ouvre {ou}.\nTon PC n'héberge rien."
                             ));
                             if join.clicked() {
                                 self.actions.push(Action::AskJoin(g.id.clone()));
                             }
                             ui.add_space(8.0);
                             let text = if running {
-                                "Partie hébergée — en cours".to_string()
+                                "Partie en cours".to_string()
                             } else if !installed {
                                 if downloading { "Installation…".to_string() } else { format!("Installer pour héberger ({hote})") }
                             } else {
@@ -1345,12 +1363,13 @@ impl LauncherApp {
         let mut go = enter;
         let name = self.game(&f.id).map(|g| g.name.clone()).unwrap_or_default();
         let (_, le_hote, au_hote) = self.game(&f.id).map(Game::host).unwrap_or(("MJ", "le MJ", "au MJ"));
+        let ou = if self.game(&f.id).is_some_and(Game::window_join) { "dans la fenêtre du jeu" } else { "dans ton navigateur" };
         modal_window(ctx, "join", 520.0, |ui| {
             modal_title(ui, "Rejoindre une partie");
             ui.label(
                 RichText::new(format!(
                     "Colle le lien de la partie « {name} » envoyé par {le_hote} (Discord, SMS…).\n\
-                     Elle s'ouvrira dans ton navigateur : ton PC n'héberge rien."
+                     Elle s'ouvrira {ou} : ton PC n'héberge rien."
                 ))
                 .color(TEXT),
             );
@@ -1387,7 +1406,7 @@ impl LauncherApp {
                 }
             });
         });
-        if keep && go && self.join(f) {
+        if keep && go && self.join(ctx, f) {
             keep = false;
         }
         keep

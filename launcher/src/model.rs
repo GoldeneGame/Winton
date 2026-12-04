@@ -51,16 +51,20 @@ pub struct Managed {
     pub joinable: bool,
     /// Qui héberge la partie, pour les textes : (« MJ », « le MJ », « au MJ »).
     pub host: (&'static str, &'static str, &'static str),
+    /// Numéro de release (tag « vX.Y.Z-N ») à partir duquel l'exe sait ouvrir la partie d'un autre
+    /// dans sa propre fenêtre : `Jeu.exe --rejoindre <lien>`. Avant, ou si None : navigateur.
+    pub window_join_from: Option<u32>,
 }
 
 pub const MANAGED: &[Managed] = &[
-    Managed { repo: "GoldeneGame/JDR", asset: "LaTaverne.exe", name: "La Taverne", joinable: true, host: ("MJ", "le MJ", "au MJ") },
+    Managed { repo: "GoldeneGame/JDR", asset: "LaTaverne.exe", name: "La Taverne", joinable: true, host: ("MJ", "le MJ", "au MJ"), window_join_from: None },
     Managed {
         repo: "GoldeneGame/Loup-Garou",
         asset: "LoupGarou.exe",
         name: "La Nuit des Loups",
         joinable: true,
         host: ("hôte", "l'hôte", "à l'hôte"),
+        window_join_from: Some(7),
     },
 ];
 
@@ -147,6 +151,14 @@ impl Game {
     /// Qui héberge la partie (« MJ », « le MJ », « au MJ ») : MJ pour un JDR, hôte sinon.
     pub fn host(&self) -> (&'static str, &'static str, &'static str) {
         self.managed().map(|m| m.host).unwrap_or(("MJ", "le MJ", "au MJ"))
+    }
+
+    /// Le jeu installé ouvre la partie d'un autre dans sa propre fenêtre (sinon : navigateur).
+    pub fn window_join(&self) -> bool {
+        let (Some(m), Some(src)) = (self.managed(), self.source.as_ref()) else { return false };
+        let Some(min) = m.window_join_from else { return false };
+        let release = src.version.rsplit('-').next().and_then(|n| n.parse::<u32>().ok());
+        self.installed() && release.is_some_and(|n| n >= min)
     }
 
     pub fn full_path(&self) -> String {
