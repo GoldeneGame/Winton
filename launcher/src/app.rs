@@ -55,7 +55,13 @@ enum Upd {
 enum UpdMsg {
     Checked(String, Result<Option<Release>, String>),
     Installed(String, String, Result<std::path::PathBuf, String>),
+    /// Winton lui-même : nouvelle version trouvée (ou non), puis installée.
+    SelfChecked(Result<Option<Release>, String>),
+    SelfInstalled(String, Result<std::path::PathBuf, String>),
 }
+
+/// Id réservé à Winton dans la liste des mises à jour (fenêtre « Nouveautés », actions).
+const SELF_ID: &str = "\u{0}winton";
 
 // ------------------------------------------------------------------ images
 
@@ -180,6 +186,10 @@ pub struct LauncherApp {
     last_check: Option<Instant>,
     upd_tx: Sender<UpdMsg>,
     upd_rx: Receiver<UpdMsg>,
+    /// Mise à jour de Winton lui-même (None : pas encore vérifiée, ou désactivée).
+    self_upd: Option<Upd>,
+    /// Nouvelle version de Winton installée : on redémarre dessus dès que les téléchargements sont finis.
+    restart_to: Option<std::path::PathBuf>,
     dragon: crate::dragon::Dragon,
 }
 
@@ -193,7 +203,10 @@ impl LauncherApp {
         }
         let (tx, rx) = channel();
         let (upd_tx, upd_rx) = channel();
+        updater::clean_set_aside();
         LauncherApp {
+            self_upd: None,
+            restart_to: None,
             updates: HashMap::new(),
             last_check: None,
             upd_tx,
@@ -534,6 +547,13 @@ impl LauncherApp {
     /// Interroge GitHub pour chaque jeu géré (en arrière-plan).
     fn check_updates(&mut self, ctx: &egui::Context) {
         self.last_check = Some(Instant::now());
+        if updater::self_update_enabled() && !matches!(self.self_upd, Some(Upd::Downloading { .. })) && self.restart_to.is_none() {
+            let (tx, ctx) = (self.upd_tx.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                let _ = tx.send(UpdMsg::SelfChecked(updater::latest_winton()));
+                ctx.request_repaint();
+            });
+        }
         for g in &self.data.games {
             let Some(src) = &g.source else { continue };
             if matches!(self.updates.get(&g.id), Some(Upd::Downloading { .. })) {
@@ -553,6 +573,28 @@ impl LauncherApp {
     fn poll_updates(&mut self) {
         while let Ok(msg) = self.upd_rx.try_recv() {
             match msg {
+                UpdMsg::SelfChecked(result) => {
+                    if matches!(self.self_upd, Some(Upd::Downloading { .. })) || self.restart_to.is_some() {
+                        continue;
+                    }
+                    self.self_upd = match result {
+                        Ok(Some(r)) => Some(Upd::Available(r)),
+                        Ok(None) => Some(Upd::UpToDate(updater::current_version().to_string())),
+                        // GitHub injoignable : on garde ce qu'on savait, sans alerter (on réessaie plus tard).
+                        Err(_) => self.self_upd.take().filter(|u| matches!(u, Upd::Available(_))),
+                    };
+                }
+                UpdMsg::SelfInstalled(tag, result) => match result {
+                    Ok(exe) => {
+                        self.self_upd = Some(Upd::UpToDate(tag.clone()));
+                        self.status = format!("Winton {tag} est installé : redémarrage…");
+                        self.restart_to = Some(exe);
+                    }
+                    Err(e) => {
+                        self.self_upd = Some(Upd::Failed(e.clone()));
+                        self.modal = Modal::Message("Mise à jour impossible".into(), format!("Winton n'a pas pu être mis à jour :\n\n{e}"));
+                    }
+                },
                 UpdMsg::Checked(id, result) => {
                     let Some(g) = self.game(&id) else { continue };
                     if matches!(self.updates.get(&id), Some(Upd::Downloading { .. })) {
@@ -589,6 +631,45 @@ impl LauncherApp {
                 },
             }
         }
+    }
+
+    /// Télécharge et installe la nouvelle version de Winton ; il redémarre dessus ensuite.
+    fn start_self_update(&mut self, ctx: &egui::Context) {
+        let Some(Upd::Available(rel)) = &self.self_upd else { return };
+        let rel = rel.clone();
+        let done = Arc::new(AtomicU64::new(0));
+        self.self_upd = Some(Upd::Downloading { tag: rel.tag.clone(), done: done.clone(), total: rel.size });
+        self.status = format!("Téléchargement de Winton {}…", rel.tag);
+        let (tx, ctx) = (self.upd_tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let result = updater::install_winton(&rel, &done);
+            let _ = tx.send(UpdMsg::SelfInstalled(rel.tag, result));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Redémarre sur la nouvelle version de Winton, une fois les mises à jour des jeux terminées.
+    fn restart_if_ready(&mut self, ctx: &egui::Context) {
+        let Some(exe) = &self.restart_to else { return };
+        if self.updates.values().any(|u| matches!(u, Upd::Downloading { .. })) {
+            return;
+        }
+        // Un jeu est ouvert : Winton compte son temps de jeu, il attend qu'il soit fermé.
+        if !self.running.is_empty() {
+            self.status = "Winton est à jour : il redémarrera quand tu fermeras le jeu.".into();
+            return;
+        }
+        let exe = exe.clone();
+        self.save();
+        let dir = exe.parent().map(Path::to_path_buf).unwrap_or_default();
+        match std::process::Command::new(&exe).current_dir(dir).spawn() {
+            Ok(_) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Err(e) => {
+                self.status = "Winton est à jour : il démarrera sur la nouvelle version la prochaine fois.".into();
+                self.modal = Modal::Message("Winton".into(), format!("La nouvelle version est installée mais n'a pas pu démarrer ({e}).\nRelance Winton."));
+            }
+        }
+        self.restart_to = None;
     }
 
     /// Télécharge et installe la dernière version d'un jeu géré.
@@ -646,6 +727,7 @@ impl LauncherApp {
                 Action::ConfirmRemove(id) => self.modal = Modal::ConfirmRemove(id),
                 Action::Remove(id) => self.remove(&id),
                 Action::Folder(id) => self.open_folder(&id),
+                Action::Update(id) if id == SELF_ID => self.start_self_update(ctx),
                 Action::Update(id) => self.start_update(ctx, &id),
                 Action::AskJoin(id) => {
                     let url = self.game(&id).map(|g| g.join_url.clone()).unwrap_or_default();
@@ -971,7 +1053,7 @@ impl LauncherApp {
     fn update_button(&mut self, ui: &mut Ui) {
         // Téléchargements en cours : progression globale à la place du bouton.
         let (mut got, mut total, mut busy) = (0u64, 0u64, false);
-        for u in self.updates.values() {
+        for u in self.updates.values().chain(self.self_upd.as_ref()) {
             if let Upd::Downloading { done, total: t, .. } = u {
                 busy = true;
                 got += done.load(SeqCst);
@@ -1272,16 +1354,18 @@ impl LauncherApp {
         !cancelled
     }
 
-    /// Jeux installés pour lesquels une nouvelle version est disponible : (id, nom, release).
+    /// Winton et jeux installés pour lesquels une nouvelle version est disponible : (id, nom, release).
     fn pending_updates(&self) -> Vec<(String, String, Release)> {
-        self.data
-            .games
-            .iter()
-            .filter(|g| g.installed())
-            .filter_map(|g| match self.updates.get(&g.id) {
+        let winton = match &self.self_upd {
+            Some(Upd::Available(r)) => Some((SELF_ID.to_string(), "Winton".to_string(), r.clone())),
+            _ => None,
+        };
+        winton
+            .into_iter()
+            .chain(self.data.games.iter().filter(|g| g.installed()).filter_map(|g| match self.updates.get(&g.id) {
                 Some(Upd::Available(r)) => Some((g.id.clone(), g.name.clone(), r.clone())),
                 _ => None,
-            })
+            }))
             .collect()
     }
 
@@ -1577,6 +1661,7 @@ impl eframe::App for LauncherApp {
         }
         self.poll_finished();
         self.poll_updates();
+        self.restart_if_ready(ctx);
         if self.last_check.map_or(true, |t| t.elapsed() >= UPDATE_CHECK_EVERY) {
             self.check_updates(ctx);
         }

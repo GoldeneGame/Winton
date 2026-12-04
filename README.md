@@ -44,7 +44,7 @@ scripts/release.ps1       publier une nouvelle version
    Le script met le numéro de version, crée le commit et le tag `la-taverne-v1.1.0`, puis demande
    avant d'envoyer sur GitHub.
 4. La GitHub Action **Release** construit l'exe, le zippe, le signe et crée la Release.
-   Les launchers vérifient au démarrage puis toutes les heures, et proposent alors la mise à jour
+   Les launchers vérifient au démarrage puis toutes les 15 minutes, et proposent alors la mise à jour
    (ou tout de suite avec « Vérifier les mises à jour »).
 
 ### Ajouter un nouveau jeu
@@ -63,12 +63,12 @@ Même principe que [Ronnie](https://github.com/Jellfedora/ronnie) :
 
 - Chaque Release contient `<composant>-windows.zip`, son empreinte `.sha256` et sa signature `.sig` (Ed25519).
 - La signature est faite par la GitHub Action avec une clé privée stockée dans le secret `WINTON_UPDATE_KEY`.
-  La clé publique correspondante est intégrée au launcher (`launcher/src/update.rs`).
+  La clé publique correspondante est intégrée au launcher (`launcher/src/updater.rs`).
 - Le launcher refuse d'installer une archive dont l'empreinte ou la signature ne correspond pas.
   Même quelqu'un qui pourrait publier une Release sans la clé privée ne pourrait pas faire installer quoi que ce soit.
 
 La clé privée n'est **jamais** dans le dépôt. Si elle est perdue, il faut en générer une nouvelle,
-mettre la nouvelle clé publique dans `update.rs` et republier le launcher (que chacun devra re-télécharger une fois).
+mettre la nouvelle clé publique dans `updater.rs` et republier le launcher (que chacun devra re-télécharger une fois).
 
 ## Développement
 

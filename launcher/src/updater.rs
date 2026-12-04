@@ -63,6 +63,12 @@ fn clean_notes(body: &str) -> String {
 /// quand plusieurs versions ont été publiées entre deux mises à jour.
 /// `Ok(None)` : le dépôt n'a encore publié aucune version.
 pub fn latest(repo: &str, asset: &str, installed: &str) -> Result<Option<Release>, String> {
+    latest_matching(repo, asset, installed, |_| true)
+}
+
+/// Comme `latest`, en ne gardant que les releases dont le tag passe `keep`
+/// (le dépôt Winton publie aussi les jeux : `winton-v…`, `la-taverne-v…`).
+fn latest_matching(repo: &str, asset: &str, installed: &str, keep: impl Fn(&str) -> bool) -> Result<Option<Release>, String> {
     let url = format!("https://api.github.com/repos/{repo}/releases?per_page=30");
     let resp = match agent().get(&url).set("Accept", "application/vnd.github+json").call() {
         Ok(r) => r,
@@ -73,7 +79,12 @@ pub fn latest(repo: &str, asset: &str, installed: &str) -> Result<Option<Release
         serde_json::from_reader(resp.into_reader()).map_err(|e| format!("Réponse de GitHub illisible ({e})."))?;
     let releases: Vec<&serde_json::Value> = v
         .as_array()
-        .map(|a| a.iter().filter(|r| !r["draft"].as_bool().unwrap_or(false) && !r["prerelease"].as_bool().unwrap_or(false)).collect())
+        .map(|a| {
+            a.iter()
+                .filter(|r| !r["draft"].as_bool().unwrap_or(false) && !r["prerelease"].as_bool().unwrap_or(false))
+                .filter(|r| keep(r["tag_name"].as_str().unwrap_or_default()))
+                .collect()
+        })
         .unwrap_or_default();
     let Some(newest) = releases.first() else { return Ok(None) };
     let tag = newest["tag_name"].as_str().unwrap_or_default().to_string();
@@ -102,9 +113,169 @@ pub fn latest(repo: &str, asset: &str, installed: &str) -> Result<Option<Release
     }))
 }
 
+// ------------------------------------------------------------------ Winton lui-même
+
+const WINTON_REPO: &str = "GoldeneGame/Winton";
+const WINTON_ASSET: &str = "winton-windows.zip";
+const WINTON_TAG: &str = "winton-v";
+/// Clé publique Ed25519 des mises à jour : la clé privée (secret WINTON_UPDATE_KEY) signe chaque archive.
+const UPDATE_PUBLIC_KEY: [u8; 32] = [
+    0xd3, 0x91, 0xf0, 0x3b, 0xe0, 0xd1, 0x0e, 0x05, 0x91, 0xac, 0x07, 0x92, 0x4c, 0x88, 0xa2, 0x4c, 0x28, 0x46, 0x3a,
+    0x3a, 0x7a, 0xa5, 0x0f, 0x6f, 0x35, 0x7a, 0x82, 0x60, 0x63, 0x07, 0xea, 0xff,
+];
+/// Préfixe des anciens exe mis de côté pendant une mise à jour (supprimés au démarrage suivant).
+const SET_ASIDE: &str = "Winton.ancien-";
+
+fn version_of(tag: &str) -> Option<(u32, u32, u32)> {
+    let mut it = tag.trim_start_matches(WINTON_TAG).trim_start_matches('v').split('.').map(|p| p.parse::<u32>().ok());
+    let v = (it.next()??, it.next()??, it.next()??);
+    it.next().is_none().then_some(v)
+}
+
+/// Version de Winton en cours d'exécution.
+pub fn current_version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
+/// La mise à jour automatique de Winton est-elle active ? Pas pour une version de développement
+/// (lancée depuis `target\`) ni avec `WINTON_NO_UPDATE=1`.
+pub fn self_update_enabled() -> bool {
+    if std::env::var_os("WINTON_NO_UPDATE").is_some_and(|v| !v.is_empty() && v != "0") {
+        return false;
+    }
+    let exe = std::env::current_exe().unwrap_or_default();
+    !exe.components().any(|c| c.as_os_str().eq_ignore_ascii_case("target"))
+}
+
+/// Version de Winton plus récente que celle-ci, s'il y en a une (notes : tout ce qui a changé depuis).
+pub fn latest_winton() -> Result<Option<Release>, String> {
+    let installed = format!("{WINTON_TAG}{}", current_version());
+    let rel = latest_matching(WINTON_REPO, WINTON_ASSET, &installed, |t| t.starts_with(WINTON_TAG))?;
+    let current = version_of(current_version());
+    Ok(rel.filter(|r| version_of(&r.tag).is_some_and(|v| Some(v) > current)))
+}
+
+fn download(url: &str, done: Option<&AtomicU64>) -> Result<Vec<u8>, String> {
+    let resp = agent().get(url).call().map_err(describe)?;
+    let mut reader = resp.into_reader();
+    let mut out = Vec::new();
+    let mut buf = vec![0u8; 256 * 1024];
+    loop {
+        let n = reader.read(&mut buf).map_err(|e| format!("Téléchargement interrompu ({e})."))?;
+        if n == 0 {
+            return Ok(out);
+        }
+        out.extend_from_slice(&buf[..n]);
+        if let Some(d) = done {
+            d.fetch_add(n as u64, Relaxed);
+        }
+    }
+}
+
+/// L'archive est-elle bien signée par la clé des mises à jour ? (`sig` : signature en base64)
+fn signed(data: &[u8], sig: &[u8]) -> bool {
+    use base64::Engine;
+    use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+    let Ok(sig) = base64::engine::general_purpose::STANDARD.decode(String::from_utf8_lossy(sig).trim()) else {
+        return false;
+    };
+    let (Ok(key), Ok(sig)) = (VerifyingKey::from_bytes(&UPDATE_PUBLIC_KEY), Signature::from_slice(&sig)) else {
+        return false;
+    };
+    key.verify(data, &sig).is_ok()
+}
+
+/// Télécharge la nouvelle version de Winton, vérifie sa signature et remplace l'exe en cours
+/// (Windows permet de renommer un exe ouvert : l'ancien est mis de côté). Renvoie le chemin du nouvel exe.
+pub fn install_winton(rel: &Release, done: &AtomicU64) -> Result<PathBuf, String> {
+    let zip = download(&rel.url, Some(done))?;
+    if rel.size > 0 && zip.len() as u64 != rel.size {
+        return Err("Téléchargement incomplet, réessaie.".into());
+    }
+    let sig = download(&format!("{}.sig", rel.url), None)?;
+    if !signed(&zip, &sig) {
+        return Err("La signature de cette version est invalide : elle n'a pas été installée.".into());
+    }
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(zip)).map_err(|e| format!("Archive illisible ({e})."))?;
+    let mut new_exe = Vec::new();
+    archive
+        .by_name("Winton.exe")
+        .map_err(|_| "L'archive ne contient pas Winton.exe.".to_string())?
+        .read_to_end(&mut new_exe)
+        .map_err(|e| format!("Archive illisible ({e})."))?;
+
+    let exe = std::env::current_exe().map_err(|e| format!("Emplacement de Winton introuvable ({e})."))?;
+    let dir = exe.parent().ok_or("Emplacement de Winton introuvable.")?;
+    let part = dir.join("Winton.exe.telechargement");
+    fs::write(&part, &new_exe).map_err(|e| format!("Écriture impossible dans {} ({e}).", dir.display()))?;
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let aside = dir.join(format!("{SET_ASIDE}{stamp}.exe"));
+    if let Err(e) = fs::rename(&exe, &aside) {
+        let _ = fs::remove_file(&part);
+        return Err(format!("Winton n'a pas pu être remplacé ({e})."));
+    }
+    if let Err(e) = fs::rename(&part, &exe) {
+        let _ = fs::rename(&aside, &exe);
+        let _ = fs::remove_file(&part);
+        return Err(format!("Winton n'a pas pu être remplacé ({e})."));
+    }
+    Ok(exe)
+}
+
+/// Supprime les anciens exe de Winton laissés par une mise à jour.
+pub fn clean_set_aside() {
+    let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) else { return };
+    let Ok(entries) = fs::read_dir(&dir) else { return };
+    for e in entries.flatten() {
+        if e.file_name().to_string_lossy().starts_with(SET_ASIDE) {
+            let _ = fs::remove_file(e.path());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::clean_notes;
+
+    #[test]
+    fn versions_de_winton() {
+        assert_eq!(super::version_of("winton-v1.2.3"), Some((1, 2, 3)));
+        assert_eq!(super::version_of("1.10.0"), Some((1, 10, 0)));
+        assert!(super::version_of("winton-v1.10.0") > super::version_of("winton-v1.9.9"));
+        assert_eq!(super::version_of("la-taverne-v1.0.1"), None);
+    }
+
+    #[test]
+    fn signature_des_mises_a_jour() {
+        assert!(!super::signed(b"archive", b"pas une signature"));
+    }
+
+    /// Vraie release de Winton 1.2.3, signée par la GitHub Action (réseau) : `cargo test -- --ignored`
+    #[test]
+    #[ignore]
+    fn signature_release_winton() {
+        let base = "https://github.com/GoldeneGame/Winton/releases/download/winton-v1.2.3/winton-windows.zip";
+        let zip = super::download(base, None).unwrap();
+        let sig = super::download(&format!("{base}.sig"), None).unwrap();
+        assert!(super::signed(&zip, &sig));
+        let mut altered = zip.clone();
+        altered[100] ^= 1;
+        assert!(!super::signed(&altered, &sig));
+    }
+
+    /// Remplace l'exe en cours par Winton 1.2.3 (réseau). À lancer sur une COPIE de l'exe de test,
+    /// hors de target\ : `<copie>.exe --ignored --exact updater::tests::remplacement_de_winton`
+    #[test]
+    #[ignore]
+    fn remplacement_de_winton() {
+        let rel = super::latest_matching(super::WINTON_REPO, super::WINTON_ASSET, "", |t| t == "winton-v1.2.3").unwrap().unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let done = std::sync::atomic::AtomicU64::new(0);
+        assert_eq!(super::install_winton(&rel, &done).unwrap(), exe);
+        assert_eq!(std::fs::metadata(&exe).unwrap().len(), 6545920);
+        let aside = std::fs::read_dir(exe.parent().unwrap()).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with(super::SET_ASIDE));
+        assert!(aside, "l'ancien exe doit être mis de côté");
+    }
 
     #[test]
     fn notes_sans_co_auteur() {
