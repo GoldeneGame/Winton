@@ -2,6 +2,9 @@
 
 Les nouveautés de chaque version sont affichées dans le launcher avant la mise à jour.
 
+## 1.2.3
+- Quand un jeu change de logo avec une mise à jour, Winton affiche le nouveau tout de suite, sans avoir à redémarrer le launcher.
+
 ## 1.2.2
 - Le dragon qui traverse la fenêtre change d'allure : une grande wyverne sombre aux ailes membraneuses, cornue et hérissée d'épines, qui crache un vrai jet de flammes.
 
