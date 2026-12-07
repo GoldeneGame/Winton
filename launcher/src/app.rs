@@ -209,6 +209,7 @@ pub struct LauncherApp {
     /// Nouvelle version de Winton installée : on redémarre dessus dès que les téléchargements sont finis.
     restart_to: Option<std::path::PathBuf>,
     dragon: crate::dragon::Dragon,
+    penguin: crate::penguin::Penguin,
 }
 
 impl LauncherApp {
@@ -236,6 +237,7 @@ impl LauncherApp {
             upd_tx,
             upd_rx,
             dragon: crate::dragon::Dragon::new(),
+            penguin: crate::penguin::Penguin::new(),
             store,
             data,
             selected: None,
@@ -1771,6 +1773,7 @@ impl eframe::App for LauncherApp {
         }
         self.show_modal(ctx);
         self.dragon.show(ctx, modal_open);
+        self.penguin.show(ctx, modal_open);
 
         self.process_actions(ctx);
     }

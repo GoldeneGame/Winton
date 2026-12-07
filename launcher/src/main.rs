@@ -2,6 +2,7 @@
 
 mod app;
 mod dragon;
+mod penguin;
 mod model;
 mod theme;
 mod updater;

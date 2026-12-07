@@ -10,7 +10,7 @@ use std::f32::consts::{PI, TAU};
 use std::time::{Duration, Instant};
 
 /// Première apparition après le lancement (s).
-const FIRST: f32 = 2.5;
+const FIRST: f32 = 5.0;
 /// Une traversée toutes les … (s).
 const EVERY: f32 = 45.0;
 /// Durée d'une traversée (s).
