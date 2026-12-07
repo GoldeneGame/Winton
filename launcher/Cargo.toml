@@ -1,6 +1,6 @@
 [package]
 name = "winton"
-version = "1.2.11"
+version = "1.3.0"
 edition = "2021"
 description = "Winton, launcher de jeux"
 

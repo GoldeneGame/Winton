@@ -2,6 +2,9 @@
 
 Les nouveautés de chaque version sont affichées dans le launcher avant la mise à jour.
 
+## 1.3.0
+- Correction : certaines versions de Winton ne voyaient pas les mises à jour sorties le même jour (la 1.2.9 ne proposait pas la 1.2.11). La version proposée est maintenant toujours la plus récente.
+
 ## 1.2.11
 - Quand plusieurs versions sont sorties, la mise à jour installe directement la plus récente, sans passer par les versions intermédiaires.
 
