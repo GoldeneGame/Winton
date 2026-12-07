@@ -126,11 +126,12 @@ pub fn latest(repo: &str, asset: &str, installed: &str) -> Result<Option<Release
     latest_matching(repo, asset, installed, |_| true)
 }
 
-/// Comme `latest`, en ne gardant que les releases dont le tag passe `keep`
-/// (le dépôt Winton publie aussi les jeux : `winton-v…`, `la-taverne-v…`).
-fn latest_matching(repo: &str, asset: &str, installed: &str, keep: impl Fn(&str) -> bool) -> Result<Option<Release>, String> {
-    let Some(v) = releases_json(repo)? else { return Ok(None) };
-    let releases: Vec<&serde_json::Value> = v
+/// Releases publiées (ni brouillon ni pré-version) dont le tag passe `keep`, de la plus récente à la plus ancienne.
+/// L'API de GitHub ne les renvoie PAS dans l'ordre de publication : celles d'un même jour sont classées
+/// par tag comme du texte (« winton-v1.2.9 » avant « winton-v1.2.11 »). On trie donc nous-mêmes,
+/// par date de publication.
+fn newest_first(v: &serde_json::Value, keep: impl Fn(&str) -> bool) -> Vec<&serde_json::Value> {
+    let mut releases: Vec<&serde_json::Value> = v
         .as_array()
         .map(|a| {
             a.iter()
@@ -139,6 +140,17 @@ fn latest_matching(repo: &str, asset: &str, installed: &str, keep: impl Fn(&str)
                 .collect()
         })
         .unwrap_or_default();
+    // Dates ISO 8601 en UTC (« 2026-12-07T14:53:29Z ») : l'ordre du texte est celui du temps.
+    let date = |r: &serde_json::Value| r["published_at"].as_str().or(r["created_at"].as_str()).unwrap_or_default().to_string();
+    releases.sort_by_key(|r| std::cmp::Reverse(date(r)));
+    releases
+}
+
+/// Comme `latest`, en ne gardant que les releases dont le tag passe `keep`
+/// (le dépôt Winton publie aussi les jeux : `winton-v…`, `la-taverne-v…`).
+fn latest_matching(repo: &str, asset: &str, installed: &str, keep: impl Fn(&str) -> bool) -> Result<Option<Release>, String> {
+    let Some(v) = releases_json(repo)? else { return Ok(None) };
+    let releases = newest_first(&v, keep);
     let Some(newest) = releases.first() else { return Ok(None) };
     let tag = newest["tag_name"].as_str().unwrap_or_default().to_string();
     let file = newest["assets"]
@@ -371,6 +383,31 @@ mod tests {
         let second = super::latest("GoldeneGame/JDR", "LaTaverne.exe", "").unwrap().unwrap();
         assert_eq!(first.tag, second.tag);
         assert_eq!(remaining(), before, "la deuxième vérification ne doit pas interroger l'API");
+    }
+
+    /// Vraies releases de Winton (réseau) : depuis la 1.2.9, la dernière proposée est bien la plus récente.
+    #[test]
+    #[ignore]
+    fn derniere_version_de_winton() {
+        let r = super::latest_matching(super::WINTON_REPO, super::WINTON_ASSET, "winton-v1.2.9", |t| t.starts_with(super::WINTON_TAG)).unwrap().unwrap();
+        println!("{} :\n{}", r.tag, r.notes);
+        assert!(super::version_of(&r.tag) >= super::version_of("winton-v1.2.11"));
+        assert!(r.notes.contains("[winton-v1.2.10]") && !r.notes.contains("[winton-v1.2.9]"));
+    }
+
+    /// Ordre réellement renvoyé par GitHub pour Winton le 7/12/2026 : 1.2.9 avant 1.2.11.
+    #[test]
+    fn plus_recente_d_abord() {
+        let v = serde_json::json!([
+            {"tag_name": "winton-v1.2.9", "published_at": "2026-12-07T14:36:12Z"},
+            {"tag_name": "winton-v1.2.8", "published_at": "2026-12-07T14:01:16Z"},
+            {"tag_name": "la-taverne-v1.0.0", "published_at": "2026-12-07T15:00:00Z"},
+            {"tag_name": "winton-v1.2.11", "published_at": "2026-12-07T14:53:29Z"},
+            {"tag_name": "winton-v1.2.12", "published_at": "2026-12-07T16:00:00Z", "draft": true},
+            {"tag_name": "winton-v1.2.10", "published_at": "2026-12-07T14:44:40Z"},
+        ]);
+        let tags: Vec<&str> = super::newest_first(&v, |t| t.starts_with("winton-v")).iter().map(|r| r["tag_name"].as_str().unwrap()).collect();
+        assert_eq!(tags, ["winton-v1.2.11", "winton-v1.2.10", "winton-v1.2.9", "winton-v1.2.8"]);
     }
 
     #[test]
