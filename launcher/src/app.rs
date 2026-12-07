@@ -64,6 +64,8 @@ enum UpdMsg {
     SelfInstalled(String, Result<std::path::PathBuf, String>),
     /// Liste des jeux gérés relue en ligne (jeux.json).
     Catalogue(Result<Vec<model::Managed>, String>),
+    /// Logo d'un jeu (re)téléchargé à cet emplacement.
+    Logo(std::path::PathBuf),
 }
 
 /// Id réservé à Winton dans la liste des mises à jour (fenêtre « Nouveautés », actions).
@@ -84,6 +86,11 @@ impl TexCache {
             return None;
         }
         self.get(ctx, "ico", path, win::extract_icon)
+    }
+
+    /// Oublie l'image lue pour ce fichier (logo retéléchargé).
+    fn forget_image(&mut self, path: &str) {
+        self.0.remove(&format!("img:{path}"));
     }
 
     /// Oublie l'icône lue pour ce fichier : un jeu mis à jour a peut-être changé de logo.
@@ -112,7 +119,8 @@ impl TexCache {
 }
 
 fn load_image(path: &str) -> Option<egui::ColorImage> {
-    let img = image::open(path).ok()?;
+    // Format lu dans le fichier lui-même (les logos téléchargés n'ont pas d'extension parlante).
+    let img = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.decode().ok()?;
     let img = if img.width() > 600 { img.thumbnail(600, 1200) } else { img };
     let rgba = img.to_rgba8();
     Some(egui::ColorImage::from_rgba_unmultiplied(
@@ -187,6 +195,8 @@ pub struct LauncherApp {
     last_check: Option<Instant>,
     /// Jeux dont l'installation a été demandée avant que leur dernière version soit connue.
     install_queued: std::collections::HashSet<String>,
+    /// Logos déjà demandés pendant cette session (adresses) : chacun est retéléchargé une fois par lancement.
+    logos_fetched: std::collections::HashSet<String>,
     /// La fenêtre avait-elle le focus à l'image précédente ? (revérification quand on revient sur Winton)
     was_focused: bool,
     upd_tx: Sender<UpdMsg>,
@@ -218,6 +228,7 @@ impl LauncherApp {
             updates: HashMap::new(),
             last_check: None,
             install_queued: Default::default(),
+            logos_fetched: Default::default(),
             was_focused: true,
             upd_tx,
             upd_rx,
@@ -555,9 +566,33 @@ impl LauncherApp {
         }
     }
 
+    /// Télécharge (en arrière-plan) les logos de la liste des jeux pas encore demandés pendant cette session.
+    fn fetch_logos(&mut self, ctx: &egui::Context) {
+        for m in model::catalogue() {
+            let Some(url) = m.logo_url() else { continue };
+            if !self.logos_fetched.insert(url.clone()) {
+                continue;
+            }
+            let (path, tx, ctx) = (self.store.logo_path(&m.repo), self.upd_tx.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                if updater::download_logo(&url, &path).is_ok() {
+                    let _ = tx.send(UpdMsg::Logo(path));
+                    ctx.request_repaint();
+                }
+            });
+        }
+    }
+
+    /// Image à afficher au centre d'une carte : le logo du jeu (liste de Winton), sinon l'icône de son exe.
+    fn art_icon(&mut self, ctx: &egui::Context, g: &Game) -> Option<TextureHandle> {
+        let logo = g.managed().map(|m| self.store.logo_path(&m.repo)).filter(|p| p.is_file());
+        logo.and_then(|p| self.tex.cover(ctx, &p.to_string_lossy())).or_else(|| self.tex.icon(ctx, &g.full_path()))
+    }
+
     fn poll_updates(&mut self) {
         while let Ok(msg) = self.upd_rx.try_recv() {
             match msg {
+                UpdMsg::Logo(path) => self.tex.forget_image(&path.to_string_lossy()),
                 // Liste en ligne injoignable : on garde celle qu'on a.
                 UpdMsg::Catalogue(Err(_)) => {}
                 UpdMsg::Catalogue(Ok(list)) => {
@@ -885,7 +920,7 @@ impl LauncherApp {
                         return;
                     };
                     let cover = self.tex.cover(ctx, &model::resolve(&g.cover_path));
-                    let icon = self.tex.icon(ctx, &g.full_path());
+                    let icon = self.art_icon(ctx, &g);
                     let running = self.running.contains_key(&g.id);
 
                     ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
@@ -1166,10 +1201,10 @@ impl LauncherApp {
 
         if ui.is_rect_visible(rect) {
             let (name, sub, initial) = (g.name.clone(), g.card_subtitle(), g.initial());
-            let (cover_path, full_path) = (model::resolve(&g.cover_path), g.full_path());
+            let (cover_path, game) = (model::resolve(&g.cover_path), g.clone());
             let ctx = ui.ctx().clone();
             let cover = self.tex.cover(&ctx, &cover_path);
-            let icon = self.tex.icon(&ctx, &full_path);
+            let icon = self.art_icon(&ctx, &game);
 
             ui.painter().rect_filled(rect.translate(vec2(0.0, 5.0)).expand(1.0), 4.0, Color32::from_black_alpha(130));
             theme::paint_art(ui, rect, cover.as_ref(), icon.as_ref(), &initial, 3.0, 80.0, -25.0);
@@ -1669,6 +1704,7 @@ impl eframe::App for LauncherApp {
         }
         self.poll_finished();
         self.poll_updates();
+        self.fetch_logos(ctx);
         self.restart_if_ready(ctx);
         let focused = ctx.input(|i| i.focused);
         let refocused = focused && !self.was_focused;

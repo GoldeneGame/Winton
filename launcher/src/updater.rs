@@ -229,6 +229,28 @@ fn download(url: &str, done: Option<&AtomicU64>) -> Result<Vec<u8>, String> {
     }
 }
 
+/// Télécharge le logo d'un jeu dans `dest` (remplacé seulement si l'image reçue est lisible).
+pub fn download_logo(url: &str, dest: &Path) -> Result<(), String> {
+    const MAX: u64 = 4 * 1024 * 1024;
+    let resp = agent().get(url).call().map_err(describe)?;
+    let mut data = Vec::new();
+    resp.into_reader().take(MAX + 1).read_to_end(&mut data).map_err(|e| format!("Logo interrompu ({e})."))?;
+    if data.len() as u64 > MAX {
+        return Err("Logo trop lourd.".into());
+    }
+    if image::load_from_memory(&data).is_err() {
+        return Err("Logo illisible.".into());
+    }
+    if fs::read(dest).is_ok_and(|old| old == data) {
+        return Err("Logo inchangé.".into());
+    }
+    let dir = dest.parent().ok_or("Dossier des logos introuvable.")?;
+    fs::create_dir_all(dir).map_err(|e| format!("{e}"))?;
+    let part = dest.with_extension("telechargement");
+    fs::write(&part, &data).map_err(|e| format!("{e}"))?;
+    fs::rename(&part, dest).map_err(|e| format!("{e}"))
+}
+
 /// L'archive est-elle bien signée par la clé des mises à jour ? (`sig` : signature en base64)
 fn signed(data: &[u8], sig: &[u8]) -> bool {
     use base64::Engine;

@@ -61,7 +61,28 @@ pub struct Managed {
     /// dans sa propre fenêtre : `Jeu.exe --rejoindre <lien>`. Avant, ou si None : navigateur.
     #[serde(default)]
     pub window_join_from: Option<u32>,
+    /// Logo du jeu (image PNG/JPEG) : chemin dans le dépôt Winton (ex. `logos/la-taverne.png`)
+    /// ou adresse web. Affiché dès le premier lancement, avant même que le jeu soit installé.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub logo: String,
 }
+
+impl Managed {
+    /// Adresse web du logo, s'il y en a un.
+    pub fn logo_url(&self) -> Option<String> {
+        let l = self.logo.trim();
+        if l.is_empty() {
+            None
+        } else if l.starts_with("https://") || l.starts_with("http://") {
+            Some(l.to_string())
+        } else {
+            Some(format!("{REPO_RAW}{}", l.trim_start_matches('/')))
+        }
+    }
+}
+
+/// Racine des fichiers du dépôt Winton (branche main), pour les chemins relatifs de `jeux.json`.
+const REPO_RAW: &str = "https://raw.githubusercontent.com/GoldeneGame/Winton/main/";
 
 fn default_host() -> (String, String, String) {
     ("MJ".into(), "le MJ".into(), "au MJ".into())
@@ -417,6 +438,12 @@ impl Store {
         self.dir.join("covers")
     }
 
+    /// Logo téléchargé d'un jeu géré (WintonData\logos\<propriétaire>_<dépôt>.img).
+    pub fn logo_path(&self, repo: &str) -> PathBuf {
+        let name: String = repo.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
+        self.dir.join("logos").join(format!("{name}.img"))
+    }
+
     /// Dernière liste des jeux lue en ligne (WintonData\jeux.json), pour démarrer sans connexion.
     pub fn load_catalogue(&self) -> Option<Vec<Managed>> {
         parse_catalogue(&fs::read_to_string(self.dir.join("jeux.json")).ok()?)
@@ -542,6 +569,11 @@ mod tests {
         let jdr = builtin.iter().find(|m| m.repo == "GoldeneGame/JDR").unwrap();
         assert_eq!(jdr.host.1, "le MJ");
         assert_eq!(jdr.window_join_from, Some(10));
+        // Logos : chaque jeu en a un, présent dans le dépôt (servi par raw.githubusercontent.com).
+        for m in &builtin {
+            assert!(std::path::Path::new("..").join(&m.logo).is_file(), "logo manquant : {}", m.logo);
+            assert!(m.logo_url().is_some_and(|u| u.starts_with("https://raw.githubusercontent.com/GoldeneGame/Winton/main/logos/")));
+        }
         // Champs facultatifs
         let min = super::parse_catalogue(r#"[{"repo":"a/b","asset":"Jeu.exe","name":"Jeu"}]"#).unwrap();
         assert!(!min[0].joinable && min[0].host.0 == "MJ" && min[0].window_join_from.is_none());
