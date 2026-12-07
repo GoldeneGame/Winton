@@ -21,7 +21,7 @@ fn main() -> eframe::Result<()> {
         .with_title("Winton")
         .with_inner_size([1240.0, 760.0])
         .with_min_inner_size([900.0, 560.0])
-        .with_drag_and_drop(true);
+        .with_drag_and_drop(false);
     if let Some(icon) = load_icon() {
         viewport = viewport.with_icon(Arc::new(icon));
     }

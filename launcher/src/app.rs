@@ -30,7 +30,7 @@ fn textured<R>(
     ui.painter().set(idx, theme::surface_shape(surface, full, tint));
     (r, full)
 }
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, AtomicUsize, Ordering::SeqCst};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -147,7 +147,6 @@ enum Modal {
     None,
     Edit(EditForm),
     Join(JoinForm),
-    ConfirmRemove(String),
     Missing(String),
     AlreadyRunning(String),
     Message(String, String),
@@ -159,10 +158,7 @@ enum Action {
     Select(String),
     Launch(String),
     ForceLaunch(String),
-    Add(Option<String>),
     Edit(String),
-    ConfirmRemove(String),
-    Remove(String),
     Folder(String),
     Update(String),
     AskJoin(String),
@@ -177,7 +173,6 @@ pub struct LauncherApp {
     tex: TexCache,
     modal: Modal,
     actions: Vec<Action>,
-    pending_adds: VecDeque<String>,
     focus_search: bool,
     last_launch: Option<(String, Instant)>,
     // Suivi des jeux en cours (les threads de surveillance renvoient (id, secondes jouées)).
@@ -228,11 +223,10 @@ impl LauncherApp {
             data,
             selected: None,
             search: String::new(),
-            status: "Astuce : glisse un .exe dans la fenêtre pour l'ajouter.".into(),
+            status: String::new(),
             tex: TexCache::default(),
             modal: warning.map_or(Modal::None, |w| Modal::Message("Winton".into(), w)),
             actions: Vec::new(),
-            pending_adds: VecDeque::new(),
             focus_search: false,
             last_launch: None,
             running: HashMap::new(),
@@ -288,25 +282,6 @@ impl LauncherApp {
     }
 
     // ------------------------------------------------------------------ actions
-
-    fn open_add(&mut self, path: Option<String>) {
-        let mut f = EditForm {
-            existing: None,
-            new_id: model::new_id(),
-            name: String::new(),
-            path: String::new(),
-            args: String::new(),
-            workdir: String::new(),
-            cover: String::new(),
-            error: String::new(),
-            focused: false,
-        };
-        if let Some(p) = path {
-            f.name = model::guess_name(&p);
-            f.path = p;
-        }
-        self.modal = Modal::Edit(f);
-    }
 
     fn open_edit(&mut self, id: &str) {
         let Some(g) = self.game(id) else { return };
@@ -384,18 +359,6 @@ impl LauncherApp {
         }
         self.save();
         true
-    }
-
-    fn remove(&mut self, id: &str) {
-        let Some(pos) = self.data.games.iter().position(|g| g.id == id) else { return };
-        let g = self.data.games.remove(pos);
-        self.store.delete_owned_cover(&g.cover_path);
-        if let Some(s) = &g.source {
-            self.data.removed_managed.push(s.repo.clone());
-        }
-        self.updates.remove(id);
-        self.status = format!("« {} » a été retiré.", g.name);
-        self.save();
     }
 
     fn open_folder(&mut self, id: &str) {
@@ -749,12 +712,9 @@ impl LauncherApp {
                 Action::Select(id) => self.selected = Some(id),
                 Action::Launch(id) => self.launch(ctx, &id, false),
                 Action::ForceLaunch(id) => self.launch(ctx, &id, true),
-                Action::Add(path) => self.open_add(path),
-                // Les jeux gérés par Winton ne se modifient ni ne se retirent (F2, Suppr, menus…).
-                Action::Edit(id) | Action::ConfirmRemove(id) | Action::Remove(id) if self.is_managed(&id) => {}
+                // Les jeux gérés par Winton ne se modifient pas (F2, menus…).
+                Action::Edit(id) if self.is_managed(&id) => {}
                 Action::Edit(id) => self.open_edit(&id),
-                Action::ConfirmRemove(id) => self.modal = Modal::ConfirmRemove(id),
-                Action::Remove(id) => self.remove(&id),
                 Action::Folder(id) => self.open_folder(&id),
                 Action::Update(id) if id == SELF_ID => self.start_self_update(ctx),
                 Action::Update(id) => self.start_update(ctx, &id),
@@ -768,39 +728,16 @@ impl LauncherApp {
 
     // ------------------------------------------------------------------ entrées
 
-    fn handle_drops(&mut self, ctx: &egui::Context) {
-        let dropped: Vec<String> = ctx.input(|i| {
-            i.raw
-                .dropped_files
-                .iter()
-                .filter_map(|f| f.path.as_ref())
-                .filter(|p| p.is_file())
-                .map(|p| p.to_string_lossy().to_string())
-                .collect()
-        });
-        self.pending_adds.extend(dropped);
-        if matches!(self.modal, Modal::None) {
-            if let Some(p) = self.pending_adds.pop_front() {
-                self.open_add(Some(p));
-            }
-        }
-    }
-
     fn handle_keys(&mut self, ctx: &egui::Context) {
-        let (ctrl_f, ctrl_n, enter, del, f2) = ctx.input(|i| {
+        let (ctrl_f, enter, f2) = ctx.input(|i| {
             (
                 i.modifiers.command && i.key_pressed(Key::F),
-                i.modifiers.command && i.key_pressed(Key::N),
                 i.key_pressed(Key::Enter),
-                i.key_pressed(Key::Delete),
                 i.key_pressed(Key::F2),
             )
         });
         if ctrl_f {
             self.focus_search = true;
-        }
-        if ctrl_n {
-            self.actions.push(Action::Add(None));
         }
         if ctx.wants_keyboard_input() {
             return;
@@ -809,9 +746,6 @@ impl LauncherApp {
             if enter {
                 let a = self.primary_action(&id);
                 self.actions.push(a);
-            }
-            if del {
-                self.actions.push(Action::ConfirmRemove(id.clone()));
             }
             if f2 {
                 self.actions.push(Action::Edit(id));
@@ -1034,10 +968,10 @@ impl LauncherApp {
                             });
                         ui.add_space(10.0);
 
-                        // Jeu géré par Winton : ni modification de ses chemins, ni retrait.
+                        // Jeu géré par Winton : pas de modification de ses chemins.
                         let locked = g.source.is_some();
                         ui.horizontal(|ui| {
-                            let bw = if locked { w } else { (w - 16.0) / 3.0 };
+                            let bw = if locked { w } else { (w - 8.0) / 2.0 };
                             if !locked && ui.add_sized([bw, 34.0], Button::new("Modifier")).on_hover_text("F2").clicked() {
                                 self.actions.push(Action::Edit(g.id.clone()));
                             }
@@ -1047,11 +981,6 @@ impl LauncherApp {
                                 .clicked()
                             {
                                 self.actions.push(Action::Folder(g.id.clone()));
-                            }
-                            if !locked
-                                && ui.add_sized([bw, 34.0], theme::danger_button("Retirer")).on_hover_text("Suppr").clicked()
-                            {
-                                self.actions.push(Action::ConfirmRemove(g.id.clone()));
                             }
                         });
                     });
@@ -1177,7 +1106,7 @@ impl LauncherApp {
 
     fn empty_state(&self, ui: &mut Ui) {
         let (title, sub) = if self.data.games.is_empty() {
-            ("Ta bibliothèque est vide", "Glisse un fichier .exe dans cette fenêtre\npour l'ajouter (ou Ctrl+N).")
+            ("Ta bibliothèque est vide", "Tes jeux arrivent tout seuls depuis la liste de Winton.")
         } else {
             ("Aucun résultat", "Essaie un autre terme de recherche.")
         };
@@ -1299,10 +1228,9 @@ impl LauncherApp {
                 (if joinable { heberger.as_str() } else { "Jouer" }, Action::Launch(id.clone())),
                 ("Modifier…", Action::Edit(id.clone())),
                 ("Ouvrir l'emplacement du jeu", Action::Folder(id.clone())),
-                ("Retirer du launcher", Action::ConfirmRemove(id.clone())),
             ];
             if locked {
-                items.retain(|(_, a)| !matches!(a, Action::Edit(_) | Action::ConfirmRemove(_)));
+                items.retain(|(_, a)| !matches!(a, Action::Edit(_)));
             }
             for (label, action) in items {
                 if ui.button(label).clicked() {
@@ -1321,11 +1249,6 @@ impl LauncherApp {
             Modal::None => false,
             Modal::Edit(f) => self.edit_window(ctx, f),
             Modal::Join(f) => self.join_window(ctx, f),
-            Modal::ConfirmRemove(id) => {
-                let name = self.game(id).map(|g| g.name.clone()).unwrap_or_default();
-                let text = format!("Retirer « {name} » du launcher ?\n\nLe jeu lui-même ne sera pas supprimé de ton disque.");
-                self.confirm(ctx, "Retirer le jeu", &text, "Retirer", DANGER, Action::Remove(id.clone()))
-            }
             Modal::Missing(id) => {
                 let path = self.game(id).map(|g| g.full_path()).unwrap_or_default();
                 let text = format!("Le fichier du jeu est introuvable :\n{path}\n\nVeux-tu modifier son emplacement ?");
@@ -1697,7 +1620,6 @@ impl eframe::App for LauncherApp {
             self.check_updates(ctx);
         }
         ctx.request_repaint_after(UPDATE_CHECK_EVERY);
-        self.handle_drops(ctx);
 
         let modal_open = !matches!(self.modal, Modal::None);
         if !modal_open {
@@ -1722,14 +1644,6 @@ impl eframe::App for LauncherApp {
         }
         self.show_modal(ctx);
         self.dragon.show(ctx, modal_open);
-
-        if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
-            let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("drop")));
-            let r = ctx.screen_rect().shrink(12.0);
-            p.rect_filled(r, 3.0, Color32::from_rgba_unmultiplied(0x14, 0x0C, 0x06, 200));
-            theme::ornate_frame(&p, r, GOLD, 7.0);
-            p.text(r.center(), Align2::CENTER_CENTER, "Dépose ici pour ajouter le jeu", heading_font(26.0), GOLD_BRIGHT);
-        }
 
         self.process_actions(ctx);
     }
