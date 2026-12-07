@@ -62,6 +62,9 @@ enum UpdMsg {
     /// Winton lui-même : nouvelle version trouvée (ou non), puis installée.
     SelfChecked(Result<Option<Release>, String>),
     SelfInstalled(String, Result<std::path::PathBuf, String>),
+    /// Juste avant le téléchargement, une version plus récente a été trouvée : c'est elle qui s'installe
+    /// (id du jeu, ou SELF_ID pour Winton ; tag et taille de la nouvelle version).
+    Retarget(String, String, u64),
     /// Liste des jeux gérés relue en ligne (jeux.json).
     Catalogue(Result<Vec<model::Managed>, String>),
     /// Logo d'un jeu (re)téléchargé à cet emplacement.
@@ -592,6 +595,16 @@ impl LauncherApp {
     fn poll_updates(&mut self) {
         while let Ok(msg) = self.upd_rx.try_recv() {
             match msg {
+                UpdMsg::Retarget(id, new_tag, size) => {
+                    let state = if id == SELF_ID { self.self_upd.as_mut() } else { self.updates.get_mut(&id) };
+                    if let Some(Upd::Downloading { tag, total, .. }) = state {
+                        *tag = new_tag.clone();
+                        *total = size;
+                    }
+                    if id == SELF_ID {
+                        self.status = format!("Téléchargement de Winton {new_tag}…");
+                    }
+                }
                 UpdMsg::Logo(path) => self.tex.forget_image(&path.to_string_lossy()),
                 // Liste en ligne injoignable : on garde celle qu'on a.
                 UpdMsg::Catalogue(Err(_)) => {}
@@ -677,6 +690,14 @@ impl LauncherApp {
         self.status = format!("Téléchargement de Winton {}…", rel.tag);
         let (tx, ctx) = (self.upd_tx.clone(), ctx.clone());
         std::thread::spawn(move || {
+            // Dernière version au moment du clic : si une autre est sortie depuis la vérification, on saute directement à elle.
+            let rel = match updater::latest_winton() {
+                Ok(Some(newest)) if newest.tag != rel.tag => {
+                    let _ = tx.send(UpdMsg::Retarget(SELF_ID.into(), newest.tag.clone(), newest.size));
+                    newest
+                }
+                _ => rel,
+            };
             let result = updater::install_winton(&rel, &done);
             let _ = tx.send(UpdMsg::SelfInstalled(rel.tag, result));
             ctx.request_repaint();
@@ -743,8 +764,17 @@ impl LauncherApp {
         self.status = format!("Téléchargement de « {} » {}…", g.name, rel.tag);
         let dir = self.store.game_dir(&src.repo);
         let previous = g.installed().then(|| std::path::PathBuf::from(g.full_path()));
+        let installed = if g.installed() { src.version.clone() } else { String::new() };
         let (id, tx, ctx) = (id.to_string(), self.upd_tx.clone(), ctx.clone());
         std::thread::spawn(move || {
+            // Dernière version au moment du clic : si une autre est sortie depuis la vérification, on saute directement à elle.
+            let rel = match updater::latest(&src.repo, &src.asset, &installed) {
+                Ok(Some(newest)) if newest.tag != rel.tag => {
+                    let _ = tx.send(UpdMsg::Retarget(id.clone(), newest.tag.clone(), newest.size));
+                    newest
+                }
+                _ => rel,
+            };
             let result = updater::install(&rel, &src.asset, &dir, previous, &done);
             let _ = tx.send(UpdMsg::Installed(id, rel.tag, result));
             ctx.request_repaint();
