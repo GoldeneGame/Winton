@@ -2,6 +2,9 @@
 
 Les nouveautés de chaque version sont affichées dans le launcher avant la mise à jour.
 
+## 1.2.11
+- Quand plusieurs versions sont sorties, la mise à jour installe directement la plus récente, sans passer par les versions intermédiaires.
+
 ## 1.2.10
 - Chaque jeu affiche son logo dès le premier lancement de Winton, même avant d'être installé.
 
