@@ -2,6 +2,9 @@
 
 Les nouveautés de chaque version sont affichées dans le launcher avant la mise à jour.
 
+## 1.2.8
+- Tes jeux viennent uniquement de la liste de Winton : on ne peut plus en ajouter (glisser un .exe, Ctrl+N) ni en retirer.
+
 ## 1.2.7
 - Une nouvelle version d'un jeu (ou de Winton) est proposée dans la minute qui suit sa sortie, sans avoir à redémarrer le launcher.
 - Winton revérifie aussi les mises à jour quand tu reviens sur sa fenêtre.
