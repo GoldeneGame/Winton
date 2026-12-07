@@ -1,9 +1,11 @@
 //! Jeux distribués par les releases GitHub : recherche de la dernière version et installation.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 #[derive(Clone)]
@@ -57,6 +59,64 @@ fn clean_notes(body: &str) -> String {
     out
 }
 
+/// Dernière liste des releases reçue de l'API, par dépôt, avec l'empreinte du flux Atom d'alors.
+type Cache = Mutex<Option<HashMap<String, (String, Arc<serde_json::Value>)>>>;
+static RELEASES: Cache = Mutex::new(None);
+
+/// Empreinte du flux Atom des releases (`github.com/<dépôt>/releases.atom`) : identifiant et date
+/// de chaque release. Ce flux n'est pas compté dans la limite de l'API (60 requêtes par heure
+/// sans compte, réponses « 304 » comprises) et il est à jour sans délai.
+fn feed_fingerprint(repo: &str) -> Option<String> {
+    let xml = agent().get(&format!("https://github.com/{repo}/releases.atom")).call().ok()?.into_string().ok()?;
+    let mut out = String::new();
+    for entry in xml.split("<entry>").skip(1) {
+        for tag in ["id", "updated"] {
+            let (open, close) = (format!("<{tag}>"), format!("</{tag}>"));
+            let value = entry.split_once(&open).and_then(|(_, rest)| rest.split_once(&close)).map(|(v, _)| v)?;
+            out.push_str(value);
+            out.push('\n');
+        }
+    }
+    Some(out)
+}
+
+/// Liste des releases du dépôt (JSON de l'API), `None` si le dépôt est introuvable.
+/// L'API n'est interrogée que si le flux Atom a changé depuis la dernière fois : on peut ainsi
+/// vérifier les mises à jour toutes les minutes sans atteindre la limite de GitHub.
+fn releases_json(repo: &str) -> Result<Option<Arc<serde_json::Value>>, String> {
+    let feed = feed_fingerprint(repo);
+    if let Some(feed) = &feed {
+        let cached = RELEASES.lock().ok().and_then(|c| c.as_ref().and_then(|m| m.get(repo).cloned()));
+        if let Some((seen, v)) = cached {
+            if &seen == feed {
+                return Ok(Some(v));
+            }
+        }
+    }
+    let url = format!("https://api.github.com/repos/{repo}/releases?per_page=30");
+    let resp = match agent().get(&url).set("Accept", "application/vnd.github+json").call() {
+        Ok(r) => r,
+        Err(ureq::Error::Status(404, _)) => return Ok(None),
+        Err(e) => return Err(describe(e)),
+    };
+    let v: serde_json::Value =
+        serde_json::from_reader(resp.into_reader()).map_err(|e| format!("Réponse de GitHub illisible ({e})."))?;
+    let v = Arc::new(v);
+    if let (Some(feed), Ok(mut c)) = (feed, RELEASES.lock()) {
+        c.get_or_insert_with(HashMap::new).insert(repo.to_string(), (feed, v.clone()));
+    }
+    Ok(Some(v))
+}
+
+/// Oublie la liste gardée pour ce dépôt : la prochaine vérification interrogera l'API.
+fn forget_releases(repo: &str) {
+    if let Ok(mut c) = RELEASES.lock() {
+        if let Some(m) = c.as_mut() {
+            m.remove(repo);
+        }
+    }
+}
+
 /// Dernière release du dépôt `propriétaire/nom` contenant le fichier `asset`.
 /// Ses notes réunissent les nouveautés de **toutes** les releases parues depuis `installed`
 /// (la version installée), de la plus récente à la plus ancienne : rien n'est oublié
@@ -69,14 +129,7 @@ pub fn latest(repo: &str, asset: &str, installed: &str) -> Result<Option<Release
 /// Comme `latest`, en ne gardant que les releases dont le tag passe `keep`
 /// (le dépôt Winton publie aussi les jeux : `winton-v…`, `la-taverne-v…`).
 fn latest_matching(repo: &str, asset: &str, installed: &str, keep: impl Fn(&str) -> bool) -> Result<Option<Release>, String> {
-    let url = format!("https://api.github.com/repos/{repo}/releases?per_page=30");
-    let resp = match agent().get(&url).set("Accept", "application/vnd.github+json").call() {
-        Ok(r) => r,
-        Err(ureq::Error::Status(404, _)) => return Ok(None),
-        Err(e) => return Err(describe(e)),
-    };
-    let v: serde_json::Value =
-        serde_json::from_reader(resp.into_reader()).map_err(|e| format!("Réponse de GitHub illisible ({e})."))?;
+    let Some(v) = releases_json(repo)? else { return Ok(None) };
     let releases: Vec<&serde_json::Value> = v
         .as_array()
         .map(|a| {
@@ -91,7 +144,11 @@ fn latest_matching(repo: &str, asset: &str, installed: &str, keep: impl Fn(&str)
     let file = newest["assets"]
         .as_array()
         .and_then(|a| a.iter().find(|x| x["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(asset))))
-        .ok_or_else(|| format!("La version {tag} ne contient pas {asset}."))?;
+        .ok_or_else(|| {
+            // Fichier peut-être encore en cours d'envoi : on redemandera la liste à l'API.
+            forget_releases(repo);
+            format!("La version {tag} ne contient pas {asset}.")
+        })?;
 
     // Nouveautés cumulées depuis la version installée (toutes les releases listées si elle est introuvable).
     let mut sections = Vec::new();
@@ -275,6 +332,23 @@ mod tests {
         assert_eq!(std::fs::metadata(&exe).unwrap().len(), 6545920);
         let aside = std::fs::read_dir(exe.parent().unwrap()).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with(super::SET_ASIDE));
         assert!(aside, "l'ancien exe doit être mis de côté");
+    }
+
+    /// Vérifier deux fois de suite ne coûte qu'une requête à l'API (réseau) : `cargo test -- --ignored`
+    #[test]
+    #[ignore]
+    fn verification_sans_requete_api() {
+        let remaining = || -> i64 {
+            let r = super::agent().get("https://api.github.com/rate_limit").call().unwrap();
+            let v: serde_json::Value = serde_json::from_reader(r.into_reader()).unwrap();
+            v["resources"]["core"]["remaining"].as_i64().unwrap()
+        };
+        assert!(super::feed_fingerprint("GoldeneGame/JDR").is_some_and(|f| f.contains("v1.0.0")));
+        let first = super::latest("GoldeneGame/JDR", "LaTaverne.exe", "").unwrap().unwrap();
+        let before = remaining();
+        let second = super::latest("GoldeneGame/JDR", "LaTaverne.exe", "").unwrap().unwrap();
+        assert_eq!(first.tag, second.tag);
+        assert_eq!(remaining(), before, "la deuxième vérification ne doit pas interroger l'API");
     }
 
     #[test]

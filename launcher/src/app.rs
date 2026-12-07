@@ -37,8 +37,12 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Fréquence de vérification des mises à jour des jeux gérés.
-const UPDATE_CHECK_EVERY: Duration = Duration::from_secs(15 * 60);
+/// Fréquence de vérification des mises à jour des jeux gérés (et de Winton) : une nouvelle version
+/// publiée sur GitHub est proposée dans la minute, sans redémarrer Winton. L'API de GitHub (limitée)
+/// n'est interrogée que quand le flux des releases a changé (voir `updater::releases_json`).
+const UPDATE_CHECK_EVERY: Duration = Duration::from_secs(60);
+/// Quand la fenêtre de Winton reprend le focus, on revérifie si la dernière vérification date d'au moins ça.
+const UPDATE_CHECK_ON_FOCUS: Duration = Duration::from_secs(10);
 
 // ------------------------------------------------------------------ mises à jour
 
@@ -186,6 +190,8 @@ pub struct LauncherApp {
     // Jeux gérés : état des mises à jour par id de jeu.
     updates: HashMap<String, Upd>,
     last_check: Option<Instant>,
+    /// La fenêtre avait-elle le focus à l'image précédente ? (revérification quand on revient sur Winton)
+    was_focused: bool,
     upd_tx: Sender<UpdMsg>,
     upd_rx: Receiver<UpdMsg>,
     /// Mise à jour de Winton lui-même (None : pas encore vérifiée, ou désactivée).
@@ -214,6 +220,7 @@ impl LauncherApp {
             restart_to: None,
             updates: HashMap::new(),
             last_check: None,
+            was_focused: true,
             upd_tx,
             upd_rx,
             dragon: crate::dragon::Dragon::new(),
@@ -1679,10 +1686,17 @@ impl eframe::App for LauncherApp {
         self.poll_finished();
         self.poll_updates();
         self.restart_if_ready(ctx);
-        if self.last_check.map_or(true, |t| t.elapsed() >= UPDATE_CHECK_EVERY) {
+        let focused = ctx.input(|i| i.focused);
+        let refocused = focused && !self.was_focused;
+        self.was_focused = focused;
+        let due = match self.last_check {
+            None => true,
+            Some(t) => t.elapsed() >= UPDATE_CHECK_EVERY || (refocused && t.elapsed() >= UPDATE_CHECK_ON_FOCUS),
+        };
+        if due {
             self.check_updates(ctx);
         }
-        ctx.request_repaint_after(Duration::from_secs(60));
+        ctx.request_repaint_after(UPDATE_CHECK_EVERY);
         self.handle_drops(ctx);
 
         let modal_open = !matches!(self.modal, Modal::None);
