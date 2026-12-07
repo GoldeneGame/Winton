@@ -185,6 +185,8 @@ pub struct LauncherApp {
     // Jeux gérés : état des mises à jour par id de jeu.
     updates: HashMap<String, Upd>,
     last_check: Option<Instant>,
+    /// Jeux dont l'installation a été demandée avant que leur dernière version soit connue.
+    install_queued: std::collections::HashSet<String>,
     /// La fenêtre avait-elle le focus à l'image précédente ? (revérification quand on revient sur Winton)
     was_focused: bool,
     upd_tx: Sender<UpdMsg>,
@@ -215,6 +217,7 @@ impl LauncherApp {
             restart_to: None,
             updates: HashMap::new(),
             last_check: None,
+            install_queued: Default::default(),
             was_focused: true,
             upd_tx,
             upd_rx,
@@ -599,7 +602,12 @@ impl LauncherApp {
                         Ok(Some(r)) => Upd::Available(r),
                         Err(e) => Upd::Failed(e),
                     };
-                    self.updates.insert(id, state);
+                    let queued = self.install_queued.remove(&id);
+                    self.updates.insert(id.clone(), state);
+                    if queued {
+                        // Installation demandée pendant la recherche : on la lance (ou on explique l'échec).
+                        self.actions.push(Action::Update(id));
+                    }
                 }
                 UpdMsg::Installed(id, tag, result) => match result {
                     Ok(exe) => {
@@ -675,8 +683,10 @@ impl LauncherApp {
         let rel = match self.updates.get(id) {
             Some(Upd::Available(r)) => r.clone(),
             Some(Upd::Downloading { .. }) => return,
+            // Version pas encore connue : l'installation démarrera dès qu'elle le sera (voir poll_updates).
             Some(Upd::Checking) | None => {
-                self.status = "Recherche de la dernière version… réessaie dans un instant.".into();
+                self.install_queued.insert(id.to_string());
+                self.status = format!("Recherche de la dernière version de « {} »…", g.name);
                 return;
             }
             Some(Upd::NoRelease) => {
@@ -892,7 +902,28 @@ impl LauncherApp {
                         ui.add_space(4.0);
 
                         let downloading = matches!(self.updates.get(&g.id), Some(Upd::Downloading { .. }));
-                        if g.joinable() {
+                        if g.source.is_some() && !installed {
+                            // Jeu de la liste pas encore installé : l'installation passe en premier.
+                            let busy = downloading || self.install_queued.contains(&g.id);
+                            let text = if busy { "Installation…" } else { "Installer le jeu" };
+                            let install = theme::grand_button(ui, vec2(w, 54.0), text, ACCENT)
+                                .on_hover_text("Télécharge la dernière version du jeu depuis GitHub.");
+                            if install.clicked() && !busy {
+                                self.actions.push(Action::Update(g.id.clone()));
+                            }
+                            ui.add_space(8.0);
+                            self.update_box(ui, &g, w);
+                            if g.joinable() {
+                                ui.add_space(8.0);
+                                let (_, le_hote, _) = g.host();
+                                let join = ui
+                                    .add(theme::filled_button("Rejoindre une partie", PLAY).min_size(vec2(w, 38.0)))
+                                    .on_hover_text(format!("Colle le lien envoyé par {le_hote} : la partie s'ouvre dans ton navigateur."));
+                                if join.clicked() {
+                                    self.actions.push(Action::AskJoin(g.id.clone()));
+                                }
+                            }
+                        } else if g.joinable() {
                             // Joueurs : on ouvre le lien du MJ. MJ : on lance le serveur (l'exe).
                             let (hote, le_hote, au_hote) = g.host();
                             let ou = if g.window_join() { "dans la fenêtre du jeu" } else { "dans ton navigateur" };
@@ -1168,20 +1199,41 @@ impl LauncherApp {
                 p.rect_stroke(br, 2.0, Stroke::new(1.0_f32, GOLD));
                 p.galley(br.min + vec2(9.0, 4.0), badge, TEXT);
             }
+            // Jeu de la liste pas encore installé : bouton « INSTALLER » sur la carte.
+            let to_install = self.data.games[index].source.is_some() && !self.data.games[index].installed();
             let upd_badge = match self.updates.get(&id) {
-                Some(Upd::Downloading { .. }) => Some("TÉLÉCHARGEMENT"),
-                Some(Upd::Available(_)) if !self.data.games[index].installed() => Some("À INSTALLER"),
+                Some(Upd::Downloading { done, total, .. }) => {
+                    let pct = if *total > 0 { done.load(SeqCst) * 100 / total } else { 0 };
+                    ui.ctx().request_repaint_after(Duration::from_millis(150));
+                    Some(format!("TÉLÉCHARGEMENT {pct} %"))
+                }
+                _ if to_install && self.install_queued.contains(&id) => Some("INSTALLATION…".to_string()),
+                _ if to_install => Some("INSTALLER".to_string()),
                 _ => None,
             };
             if let Some(text) = upd_badge {
-                let badge = theme::truncated(ui, text, heading_font(10.5), INK, 200.0);
+                let clickable = text == "INSTALLER";
+                let badge = theme::truncated(ui, &text, heading_font(clickable.then_some(12.5).unwrap_or(10.5)), INK, 200.0);
+                let pad = if clickable { vec2(24.0, 12.0) } else { vec2(18.0, 8.0) };
                 let br = Rect::from_min_size(
-                    pos2(rect.right() - 12.0 - badge.size().x - 18.0, rect.top() + 12.0),
-                    badge.size() + vec2(18.0, 8.0),
+                    pos2(rect.right() - 12.0 - badge.size().x - pad.x, rect.top() + 12.0),
+                    badge.size() + pad,
                 );
-                p.rect_filled(br, 2.0, GOLD_BRIGHT);
-                p.rect_stroke(br, 2.0, Stroke::new(1.0_f32, Color32::from_rgb(0x5E, 0x44, 0x1C)));
-                p.galley(br.min + vec2(9.0, 4.0), badge, INK);
+                let hovered = clickable && {
+                    let b = ui
+                        .interact(br, ui.id().with(("installer", &id)), Sense::click())
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text("Installer le jeu");
+                    if b.clicked() {
+                        self.actions.push(Action::Select(id.clone()));
+                        self.actions.push(Action::Update(id.clone()));
+                    }
+                    b.hovered()
+                };
+                let p = ui.painter();
+                p.rect_filled(br, 2.0, if hovered { Color32::WHITE } else { GOLD_BRIGHT });
+                p.rect_stroke(br, 2.0, Stroke::new(if clickable { 1.5_f32 } else { 1.0 }, Color32::from_rgb(0x5E, 0x44, 0x1C)));
+                p.galley(br.min + pad / 2.0, badge, INK);
             }
         }
 
@@ -1219,9 +1271,14 @@ impl LauncherApp {
         let joinable = self.data.games[index].joinable();
         let heberger = format!("Héberger la partie ({})", self.data.games[index].host().0);
         let locked = self.data.games[index].source.is_some();
+        let installed = self.data.games[index].installed();
         resp.context_menu(|ui| {
             if joinable && ui.button("Rejoindre une partie…").clicked() {
                 self.actions.push(Action::AskJoin(id.clone()));
+                ui.close_menu();
+            }
+            if locked && !installed && ui.button("Installer le jeu").clicked() {
+                self.actions.push(Action::Update(id.clone()));
                 ui.close_menu();
             }
             let mut items = vec![
