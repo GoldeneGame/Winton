@@ -179,12 +179,10 @@ pub struct LauncherApp {
     store: Store,
     data: LauncherData,
     selected: Option<String>,
-    search: String,
     status: String,
     tex: TexCache,
     modal: Modal,
     actions: Vec<Action>,
-    focus_search: bool,
     last_launch: Option<(String, Instant)>,
     // Suivi des jeux en cours (les threads de surveillance renvoient (id, secondes jouées)).
     running: HashMap<String, usize>,
@@ -241,12 +239,10 @@ impl LauncherApp {
             store,
             data,
             selected: None,
-            search: String::new(),
             status: String::new(),
             tex: TexCache::default(),
             modal: warning.map_or(Modal::None, |w| Modal::Message("Winton".into(), w)),
             actions: Vec::new(),
-            focus_search: false,
             last_launch: None,
             running: HashMap::new(),
             running_count: Arc::new(AtomicUsize::new(0)),
@@ -282,17 +278,14 @@ impl LauncherApp {
         }
     }
 
-    /// Indices des jeux affichés (recherche + tri).
+    /// Indices des jeux affichés, triés.
     fn visible(&self) -> Vec<usize> {
-        let q = self.search.trim().to_lowercase();
         let games = &self.data.games;
-        let mut v: Vec<usize> =
-            (0..games.len()).filter(|&i| q.is_empty() || games[i].name.to_lowercase().contains(&q)).collect();
+        let mut v: Vec<usize> = (0..games.len()).collect();
         v.sort_by(|&a, &b| {
             let (a, b) = (&games[a], &games[b]);
             let primary = match self.data.sort.as_str() {
                 "recent" => b.last_played.cmp(&a.last_played),
-                "time" => b.play_seconds.partial_cmp(&a.play_seconds).unwrap_or(std::cmp::Ordering::Equal),
                 _ => std::cmp::Ordering::Equal,
             };
             primary.then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
@@ -373,7 +366,6 @@ impl LauncherApp {
 
         self.selected = Some(id);
         if is_new {
-            self.search.clear();
             self.status = format!("« {name} » a été ajouté.");
         }
         self.save();
@@ -527,8 +519,7 @@ impl LauncherApp {
             }
             if let Some(g) = self.data.games.iter_mut().find(|g| g.id == id) {
                 g.play_seconds += secs;
-                self.status =
-                    format!("Session terminée : {} sur « {} ».", model::format_duration(secs), g.name);
+                self.status = format!("« {} » est fermé.", g.name);
             }
         }
         if any {
@@ -806,16 +797,7 @@ impl LauncherApp {
     // ------------------------------------------------------------------ entrées
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
-        let (ctrl_f, enter, f2) = ctx.input(|i| {
-            (
-                i.modifiers.command && i.key_pressed(Key::F),
-                i.key_pressed(Key::Enter),
-                i.key_pressed(Key::F2),
-            )
-        });
-        if ctrl_f {
-            self.focus_search = true;
-        }
+        let (enter, f2) = ctx.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::F2)));
         if ctx.wants_keyboard_input() {
             return;
         }
@@ -845,42 +827,14 @@ impl LauncherApp {
                         theme::logo(ui, 38.0);
                         ui.add_space(6.0);
                         ui.label(RichText::new("Winton").font(title_font(26.0)).color(GOLD));
-                        let count = match self.data.games.len() {
-                            0 => String::new(),
-                            1 => "· 1 jeu".into(),
-                            n => format!("· {n} jeux"),
-                        };
-                        ui.add_space(4.0);
-                        ui.label(RichText::new(count).font(heading_font(13.0)).color(SUB));
 
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             self.update_button(ui);
-                            let resp = ui.add(
-                                TextEdit::singleline(&mut self.search)
-                                    .id(egui::Id::new("search"))
-                                    .hint_text("Rechercher…  (Ctrl+F)")
-                                    .desired_width(240.0)
-                                    .margin(vec2(10.0, 8.0)),
-                            );
-                            if self.focus_search {
-                                resp.request_focus();
-                                self.focus_search = false;
-                            }
-                            if resp.lost_focus() {
-                                let (enter, esc) =
-                                    ui.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
-                                if enter {
-                                    if let Some(id) = self.selected.clone() {
-                                        let a = self.primary_action(&id);
-                                        self.actions.push(a);
-                                    }
-                                } else if esc {
-                                    self.search.clear();
-                                }
-                            }
                             ui.add_space(16.0);
-                            for (key, label) in [("time", "Temps de jeu"), ("recent", "Récents"), ("name", "A – Z")] {
-                                if theme::pill(ui, label, self.data.sort == key).clicked() && self.data.sort != key {
+                            for (key, label) in [("recent", "Récents"), ("name", "A – Z")] {
+                                // Ancien tri « temps de jeu » enregistré : affiché comme A – Z.
+                                let active = self.data.sort == key || (key == "name" && self.data.sort != "recent");
+                                if theme::pill(ui, label, active).clicked() && self.data.sort != key {
                                     self.data.sort = key.into();
                                     sort_changed = true;
                                 }
@@ -1050,7 +1004,6 @@ impl LauncherApp {
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
                                 let rows = [
-                                    ("Temps de jeu", model::format_duration(g.play_seconds)),
                                     ("Dernière session", g.last_played_text()),
                                     ("Ajouté le", g.added_text()),
                                 ];
@@ -1210,7 +1163,7 @@ impl LauncherApp {
         let (title, sub) = if self.data.games.is_empty() {
             ("Ta bibliothèque est vide", "Tes jeux arrivent tout seuls depuis la liste de Winton.")
         } else {
-            ("Aucun résultat", "Essaie un autre terme de recherche.")
+            ("Aucun jeu", "Tes jeux arrivent tout seuls depuis la liste de Winton.")
         };
         ui.vertical_centered(|ui| {
             ui.add_space((ui.available_height() / 2.0 - 110.0).max(0.0));
