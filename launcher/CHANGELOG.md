@@ -2,6 +2,11 @@
 
 Les nouveautés de chaque version sont affichées dans le launcher avant la mise à jour.
 
+## 1.2.9
+- Chaque jeu pas encore installé a un bouton « Installer » bien visible : sur sa carte et en haut du panneau de droite (et dans le clic droit).
+- Cliquer sur « Installer » pendant que Winton cherche encore la dernière version n'est plus ignoré : l'installation démarre dès qu'elle est trouvée.
+- La version de Winton est affichée en bas à droite de la fenêtre.
+
 ## 1.2.8
 - Tes jeux viennent uniquement de la liste de Winton : on ne peut plus en ajouter (glisser un .exe, Ctrl+N) ni en retirer.
 

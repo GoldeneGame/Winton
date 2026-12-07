@@ -841,6 +841,10 @@ impl LauncherApp {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(&self.status).color(SUB).size(13.0));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                // Version de Winton, tout à droite.
+                                ui.label(RichText::new(format!("Winton v{}", updater::current_version())).color(SUB).size(12.0))
+                                    .on_hover_text("Version du launcher");
+                                ui.add_space(14.0);
                                 let mut v = self.data.minimize_on_launch;
                                 let text = RichText::new("Réduire le launcher pendant que je joue").color(SUB).size(13.0);
                                 if ui.checkbox(&mut v, text).changed() {
