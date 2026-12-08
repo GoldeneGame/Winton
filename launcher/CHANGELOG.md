@@ -7,6 +7,7 @@ Les nouveautés de chaque version sont affichées dans le launcher avant la mise
 - Les boutons du panneau de droite ont tous le même style, et le panneau tient en entier dans la fenêtre.
 - Le tri A–Z / Récents et la mention « Jamais lancé » ont été retirés.
 - Winton se télécharge aussi avec tous ses jeux déjà installés (winton-complet-windows.zip) : on peut jouer tout de suite, seules les mises à jour suivantes sont téléchargées.
+- Plus de bouton « Installer » : tous les jeux de Winton sont toujours installés. S'il en manque un (nouveau jeu dans la liste), Winton l'installe tout seul.
 
 ## 1.3.2
 - La barre de recherche, le temps de jeu et le nombre de jeux ont été retirés : l'accueil est plus simple.

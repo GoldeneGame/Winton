@@ -645,10 +645,12 @@ impl LauncherApp {
                         Ok(Some(r)) => Upd::Available(r),
                         Err(e) => Upd::Failed(e),
                     };
+                    // Un jeu de la liste est toujours installé : s'il manque, Winton l'installe tout seul
+                    // dès que sa version est connue (en cas d'échec, il réessaie à la vérification suivante).
+                    let missing = g.source.is_some() && !g.installed() && matches!(state, Upd::Available(_));
                     let queued = self.install_queued.remove(&id);
                     self.updates.insert(id.clone(), state);
-                    if queued {
-                        // Installation demandée pendant la recherche : on la lance (ou on explique l'échec).
+                    if queued || missing {
                         self.actions.push(Action::Update(id));
                     }
                 }
@@ -919,14 +921,9 @@ impl LauncherApp {
 
                         let downloading = matches!(self.updates.get(&g.id), Some(Upd::Downloading { .. }));
                         if g.source.is_some() && !installed {
-                            // Jeu de la liste pas encore installé : l'installation passe en premier.
-                            let busy = downloading || self.install_queued.contains(&g.id);
-                            let text = if busy { "Installation…" } else { "Installer le jeu" };
-                            let install = theme::grand_button(ui, vec2(w, 54.0), text, ACCENT)
-                                .on_hover_text("Télécharge la dernière version du jeu depuis GitHub.");
-                            if install.clicked() && !busy {
-                                self.actions.push(Action::Update(g.id.clone()));
-                            }
+                            // Jeu de la liste qui manque : Winton l'installe tout seul (pas de bouton).
+                            theme::grand_button(ui, vec2(w, 54.0), "Installation…", ACCENT)
+                                .on_hover_text("Winton installe ce jeu automatiquement : il sera prêt dans un instant.");
                             ui.add_space(8.0);
                             self.update_box(ui, &g, w);
                             if g.joinable() {
@@ -1210,38 +1207,24 @@ impl LauncherApp {
                 self.snaps.remove(&id);
             }
 
-            // Étiquette sous le nom : en cours, installer, progression du téléchargement.
+            // Étiquette sous le nom : partie en cours, ou jeu en train de s'installer tout seul.
+            let dark = Color32::from_rgb(0x2A, 0x1C, 0x12);
             let badge = if self.running.contains_key(&id) {
-                Some(("EN COURS".to_string(), RUNNING, TEXT, false))
+                Some(("EN COURS".to_string(), RUNNING, TEXT))
             } else if let Some(frac) = progress {
-                Some((format!("TÉLÉCHARGEMENT {:.0} %", frac * 100.0), Color32::from_rgb(0x2A, 0x1C, 0x12), GOLD_BRIGHT, false))
-            } else if to_install && self.install_queued.contains(&id) {
-                Some(("INSTALLATION…".to_string(), Color32::from_rgb(0x2A, 0x1C, 0x12), GOLD_BRIGHT, false))
+                Some((format!("INSTALLATION {:.0} %", frac * 100.0), dark, GOLD_BRIGHT))
             } else if to_install {
-                Some(("INSTALLER".to_string(), GOLD_BRIGHT, INK, true))
+                Some(("INSTALLATION…".to_string(), dark, GOLD_BRIGHT))
             } else {
                 None
             };
-            if let Some((text, fill, ink, clickable)) = badge {
-                let galley = theme::truncated(ui, &text, heading_font(if clickable { 12.5 } else { 10.5 }), ink, 200.0);
-                let pad = if clickable { vec2(26.0, 12.0) } else { vec2(18.0, 8.0) };
-                let br = Rect::from_center_size(banner::badge_anchor(rect, hover), galley.size() + pad);
-                let hot = clickable && {
-                    let b = ui
-                        .interact(br, ui.id().with(("installer", &id)), Sense::click())
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text("Installer le jeu");
-                    if b.clicked() {
-                        self.snaps.insert(id.clone(), time);
-                        self.actions.push(Action::Select(id.clone()));
-                        self.actions.push(Action::Update(id.clone()));
-                    }
-                    b.hovered()
-                };
+            if let Some((text, fill, ink)) = badge {
+                let galley = theme::truncated(ui, &text, heading_font(10.5), ink, 200.0);
+                let br = Rect::from_center_size(banner::badge_anchor(rect, hover), galley.size() + vec2(18.0, 8.0));
                 let p = ui.painter();
                 p.rect_filled(br.translate(vec2(0.0, 2.0)), 2.0, Color32::from_black_alpha(120));
-                p.rect_filled(br, 2.0, if hot { Color32::WHITE } else { fill });
-                p.rect_stroke(br, 2.0, Stroke::new(1.0_f32, if clickable { Color32::from_rgb(0x5E, 0x44, 0x1C) } else { GOLD_DIM }));
+                p.rect_filled(br, 2.0, fill);
+                p.rect_stroke(br, 2.0, Stroke::new(1.0_f32, GOLD_DIM));
                 p.galley(br.center() - galley.size() / 2.0, galley, ink);
             }
         }
@@ -1260,14 +1243,9 @@ impl LauncherApp {
         let joinable = self.data.games[index].joinable();
         let heberger = format!("Héberger la partie ({})", self.data.games[index].host().0);
         let locked = self.data.games[index].source.is_some();
-        let installed = self.data.games[index].installed();
         resp.context_menu(|ui| {
             if joinable && ui.button("Rejoindre une partie…").clicked() {
                 self.actions.push(Action::AskJoin(id.clone()));
-                ui.close_menu();
-            }
-            if locked && !installed && ui.button("Installer le jeu").clicked() {
-                self.actions.push(Action::Update(id.clone()));
                 ui.close_menu();
             }
             let mut items = vec![

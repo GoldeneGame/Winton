@@ -11,7 +11,7 @@ un bouton **Mise à jour** apparaît dans le launcher.
 2. Dézippe-le dans un dossier à toi (ex. `Documents\Winton`), puis lance `Winton.exe`.
 3. Les jeux sont prêts à jouer ; leurs mises à jour suivantes arrivent par le bouton **Mise à jour**.
 
-`winton-windows.zip` ne contient que Winton (c'est l'archive de ses mises à jour) : avec elle, les jeux s'installent en un clic.
+`winton-windows.zip` ne contient que Winton (c'est l'archive de ses mises à jour) : avec elle, Winton installe les jeux tout seul au premier lancement.
 
 Windows peut afficher « Windows a protégé votre ordinateur » : **Informations complémentaires**, puis **Exécuter quand même**
 (les exe ne sont pas signés par un certificat payant ; les mises à jour, elles, sont signées, voir plus bas).
