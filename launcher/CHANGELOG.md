@@ -2,6 +2,9 @@
 
 Les nouveautés de chaque version sont affichées dans le launcher avant la mise à jour.
 
+## 1.4.0
+- Winton se télécharge aussi avec tous ses jeux déjà installés (winton-complet-windows.zip) : on peut jouer tout de suite, seules les mises à jour suivantes sont téléchargées.
+
 ## 1.3.2
 - La barre de recherche, le temps de jeu et le nombre de jeux ont été retirés : l'accueil est plus simple.
 

@@ -1,5 +1,6 @@
 # Publie une version quand un tag <composant>-vX.Y.Z est poussé (voir scripts/release.ps1).
-#   winton-v1.2.0      -> compile launcher/            -> winton-windows.zip
+#   winton-v1.2.0      -> compile launcher/            -> winton-windows.zip (mise à jour de Winton)
+#                                                         + winton-complet-windows.zip (Winton + jeux, 1re installation)
 #   la-taverne-v1.3.0  -> construit jeux/la-taverne/   -> la-taverne-windows.zip
 # Chaque archive est publiée avec son empreinte (.sha256) et sa signature Ed25519 (.sig),
 # que le launcher vérifie avant d'installer quoi que ce soit.
@@ -55,6 +56,40 @@ jobs:
           cargo build --release --locked
           cp target/release/winton.exe ../out/pkg/Winton.exe
 
+      # Archive complète pour les nouveaux joueurs : Winton + la dernière version de chaque jeu de jeux.json,
+      # rangés là où Winton les installe. preinstalles.json lui dit quelles versions sont livrées : il les
+      # prend pour installées, et seules les mises à jour suivantes sont téléchargées.
+      # (winton-windows.zip reste léger : c'est lui que Winton télécharge pour se mettre à jour.)
+      - name: Archive complète (Winton + jeux)
+        if: steps.meta.outputs.comp == 'winton'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          root=out/complet
+          mkdir -p "$root/WintonData/jeux"
+          cp out/pkg/Winton.exe "$root/"
+          : > out/preinstalles.jsonl
+          jq -r '.[] | "\(.repo) \(.asset)"' jeux.json | tr -d '\r' > out/jeux.txt
+          while read -r repo asset; do
+            rel=$(gh api "repos/$repo/releases?per_page=100" \
+              | jq -c '[.[] | select((.draft or .prerelease) | not)] | sort_by(.published_at) | last')
+            tag=$(jq -r '.tag_name // empty' <<<"$rel" | tr -d '\r')
+            [ -n "$tag" ] || { echo "::warning::$repo : aucune release publiée, jeu non inclus"; continue; }
+            file=$(jq -c --arg a "$asset" '[.assets[] | select((.name | ascii_downcase) == ($a | ascii_downcase))] | first // empty' <<<"$rel")
+            [ -n "$file" ] || { echo "::error::$repo $tag ne contient pas $asset"; exit 1; }
+            url=$(jq -r '.browser_download_url' <<<"$file" | tr -d '\r')
+            size=$(jq -r '.size' <<<"$file" | tr -d '\r')
+            dir="$root/WintonData/jeux/${repo##*/}"
+            mkdir -p "$dir"
+            curl -fsSL --retry 3 -o "$dir/$asset" "$url"
+            got=$(stat -c %s "$dir/$asset")
+            [ "$got" = "$size" ] || { echo "::error::$repo $tag : $got octets reçus au lieu de $size"; exit 1; }
+            jq -nc --arg r "$repo" --arg a "$asset" --arg v "$tag" '{repo: $r, asset: $a, version: $v}' >> out/preinstalles.jsonl
+            echo "$repo $tag ($size octets)"
+          done < out/jeux.txt
+          jq -s . out/preinstalles.jsonl > "$root/WintonData/jeux/preinstalles.json"
+          cat "$root/WintonData/jeux/preinstalles.json"
+
       # ---------------------------------------------------------------- jeux (Node : npm run build -> dist/)
       - uses: actions/setup-node@v4
         if: steps.meta.outputs.comp != 'winton'
@@ -78,14 +113,21 @@ jobs:
           UPDATE_KEY: ${{ secrets.WINTON_UPDATE_KEY }}
         run: |
           [ -n "$UPDATE_KEY" ] || { echo "::error::Le secret WINTON_UPDATE_KEY est manquant (Settings > Secrets and variables > Actions)"; exit 1; }
-          name="${{ steps.meta.outputs.comp }}-windows.zip"
-          pwsh -NoProfile -Command "Compress-Archive -Path out/pkg/* -DestinationPath out/$name"
+          comp="${{ steps.meta.outputs.comp }}"
+          pwsh -NoProfile -Command "Compress-Archive -Path out/pkg/* -DestinationPath out/$comp-windows.zip"
+          names="$comp-windows.zip"
+          if [ -d out/complet ]; then
+            pwsh -NoProfile -Command "Compress-Archive -Path out/complet/* -DestinationPath out/$comp-complet-windows.zip"
+            names="$names $comp-complet-windows.zip"
+          fi
           cd out
-          sha256sum "$name" | cut -d' ' -f1 > "$name.sha256"
           printf '%s\n' "$UPDATE_KEY" > update-key.pem
-          /usr/bin/openssl pkeyutl -sign -inkey update-key.pem -rawin -in "$name" | base64 -w0 > "$name.sig"
+          for name in $names; do
+            sha256sum "$name" | cut -d' ' -f1 > "$name.sha256"
+            /usr/bin/openssl pkeyutl -sign -inkey update-key.pem -rawin -in "$name" | base64 -w0 > "$name.sig"
+            [ -s "$name.sig" ] || { rm -f update-key.pem; echo "::error::Signature vide ($name)"; exit 1; }
+          done
           rm -f update-key.pem
-          [ -s "$name.sig" ] || { echo "::error::Signature vide"; exit 1; }
           ls -l
 
       - name: Notes de version (CHANGELOG.md)
@@ -101,7 +143,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          name="${{ steps.meta.outputs.comp }}-windows.zip"
-          gh release create "$GITHUB_REF_NAME" "out/$name" "out/$name.sha256" "out/$name.sig" \
+          files=()
+          for name in "${{ steps.meta.outputs.comp }}-windows.zip" "${{ steps.meta.outputs.comp }}-complet-windows.zip"; do
+            [ -f "out/$name" ] && files+=("out/$name" "out/$name.sha256" "out/$name.sig")
+          done
+          gh release create "$GITHUB_REF_NAME" "${files[@]}" \
             --title "${{ steps.meta.outputs.title }}" \
             --notes-file out/notes.md

@@ -196,6 +196,48 @@ pub fn attach_managed(data: &mut LauncherData) -> bool {
     changed
 }
 
+/// Un jeu livré avec Winton dans l'archive complète (une entrée de WintonData\jeux\preinstalles.json).
+#[derive(Deserialize)]
+struct Preinstalled {
+    repo: String,
+    asset: String,
+    /// Tag de la release livrée : les mises à jour partent de là.
+    version: String,
+}
+
+/// Les jeux livrés avec Winton (archive complète) sont pris tels quels : le jeu est déjà installé
+/// à sa version, seules les mises à jour suivantes le téléchargent. `dir` contient preinstalles.json
+/// et un dossier par jeu (WintonData\jeux\<nom du dépôt>\<asset>). Ne touche jamais un jeu déjà installé.
+pub fn adopt_preinstalled(data: &mut LauncherData, dir: &Path) -> bool {
+    let Ok(text) = fs::read_to_string(dir.join("preinstalles.json")) else { return false };
+    let Ok(list) = serde_json::from_str::<Vec<Preinstalled>>(text.trim_start_matches('\u{feff}')) else { return false };
+    let mut changed = false;
+    for p in list {
+        let plain_exe = !p.asset.contains(['/', '\\', ':']) && p.asset.to_lowercase().ends_with(".exe");
+        let Some(folder) = p.repo.rsplit('/').next().filter(|f| plain_exe && !p.version.is_empty() && !f.is_empty() && *f != "..") else {
+            continue;
+        };
+        let exe = dir.join(folder).join(&p.asset);
+        if !exe.is_file() {
+            continue;
+        }
+        let Some(g) = data.games.iter_mut().find(|g| {
+            g.source.as_ref().is_some_and(|s| s.repo.eq_ignore_ascii_case(&p.repo) && s.asset.eq_ignore_ascii_case(&p.asset))
+        }) else {
+            continue;
+        };
+        if g.installed() {
+            continue;
+        }
+        g.path = make_portable(&exe.to_string_lossy());
+        if let Some(s) = g.source.as_mut() {
+            s.version = p.version;
+        }
+        changed = true;
+    }
+    changed
+}
+
 impl Default for Game {
     fn default() -> Self {
         Game {
@@ -583,6 +625,40 @@ mod tests {
         assert!(super::parse_catalogue(r#"[{"repo":"a/b","asset":"..\\..\\Winton.exe","name":"x"}]"#).is_none());
         assert!(super::parse_catalogue(r#"[{"repo":"a/b","asset":"jeu.zip","name":"x"}]"#).is_none());
         assert!(super::parse_catalogue(r#"[{"repo":"ab","asset":"Jeu.exe","name":"x"}]"#).is_none());
+    }
+
+    #[test]
+    fn jeux_preinstalles() {
+        use super::{adopt_preinstalled, Game, LauncherData, Source};
+        let dir = std::env::temp_dir().join(format!("winton-preinstalles-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("JDR")).unwrap();
+        std::fs::write(dir.join("JDR").join("LaTaverne.exe"), b"exe").unwrap();
+        std::fs::write(
+            dir.join("preinstalles.json"),
+            r#"[{"repo":"GoldeneGame/JDR","asset":"LaTaverne.exe","version":"v1.0.0-16"},
+                {"repo":"GoldeneGame/Loup-Garou","asset":"LoupGarou.exe","version":"v1.0.0-13"},
+                {"repo":"a/..","asset":"LaTaverne.exe","version":"v1"}]"#,
+        )
+        .unwrap();
+        let managed = |repo: &str, asset: &str| Game {
+            source: Some(Source { repo: repo.into(), asset: asset.into(), version: String::new() }),
+            ..Default::default()
+        };
+        let mut data = LauncherData::default();
+        data.games = vec![managed("GoldeneGame/JDR", "LaTaverne.exe"), managed("GoldeneGame/Loup-Garou", "LoupGarou.exe")];
+
+        assert!(adopt_preinstalled(&mut data, &dir));
+        let jdr = &data.games[0];
+        assert!(jdr.installed());
+        assert_eq!(jdr.source.as_ref().unwrap().version, "v1.0.0-16");
+        // Exe absent de l'archive : le jeu reste à installer.
+        assert!(!data.games[1].installed() && data.games[1].source.as_ref().unwrap().version.is_empty());
+        // Déjà installé : rien ne change au lancement suivant.
+        assert!(!adopt_preinstalled(&mut data, &dir));
+        // Sans fichier preinstalles.json (archive légère), rien ne se passe.
+        assert!(!adopt_preinstalled(&mut LauncherData::default(), &dir.join("absent")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

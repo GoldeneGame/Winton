@@ -218,8 +218,13 @@ impl LauncherApp {
         if let Some(list) = store.load_catalogue() {
             model::set_catalogue(list);
         }
-        if warning.is_none() && model::attach_managed(&mut data) {
-            let _ = store.save(&data);
+        if warning.is_none() {
+            let attached = model::attach_managed(&mut data);
+            // Archive complète : les jeux livrés à côté de Winton sont déjà installés.
+            let adopted = model::adopt_preinstalled(&mut data, &model::base_dir().join("WintonData").join("jeux"));
+            if attached || adopted {
+                let _ = store.save(&data);
+            }
         }
         let (tx, rx) = channel();
         let (upd_tx, upd_rx) = channel();

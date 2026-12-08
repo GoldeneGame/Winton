@@ -6,19 +6,22 @@ un bouton **Mise à jour** apparaît dans le launcher.
 
 ## Installer
 
-1. Télécharge `winton-windows.zip` dans la dernière [Release de Winton](https://github.com/GoldeneGame/Winton/releases).
-2. Dézippe-le dans un dossier à toi (ex. `Documents\Winton`), puis lance `Launcher.exe`.
-3. Les jeux disponibles apparaissent dans la section **À installer** : clique pour les installer.
+1. Télécharge `winton-complet-windows.zip` dans la dernière [Release de Winton](https://github.com/GoldeneGame/Winton/releases) :
+   Winton et tous les jeux, déjà installés.
+2. Dézippe-le dans un dossier à toi (ex. `Documents\Winton`), puis lance `Winton.exe`.
+3. Les jeux sont prêts à jouer ; leurs mises à jour suivantes arrivent par le bouton **Mise à jour**.
+
+`winton-windows.zip` ne contient que Winton (c'est l'archive de ses mises à jour) : avec elle, les jeux s'installent en un clic.
 
 Windows peut afficher « Windows a protégé votre ordinateur » : **Informations complémentaires**, puis **Exécuter quand même**
 (les exe ne sont pas signés par un certificat payant ; les mises à jour, elles, sont signées, voir plus bas).
 
-À côté de `Launcher.exe` :
+À côté de `Winton.exe` :
 
 ```
-Launcher.exe
-LauncherData\   ta bibliothèque, tes temps de jeu, tes jaquettes (jamais touché par les mises à jour)
-Jeux\           les jeux installés depuis le launcher (remplacés à chaque mise à jour)
+Winton.exe
+WintonData\         ta bibliothèque, tes jaquettes (jamais touché par les mises à jour)
+WintonData\jeux\    les jeux (remplacés à chaque mise à jour ; preinstalles.json : versions livrées avec Winton)
 ```
 
 Les sauvegardes des jeux sont rangées ailleurs (La Taverne : `%APPDATA%\LaTaverne`), donc une mise à jour ne les efface jamais.
