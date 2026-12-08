@@ -2,6 +2,9 @@
 
 Les nouveautés de chaque version sont affichées dans le launcher avant la mise à jour.
 
+## 1.3.2
+- La barre de recherche, le temps de jeu et le nombre de jeux ont été retirés : l'accueil est plus simple.
+
 ## 1.3.1
 - Un petit manchot chevalier, furieux, accueille le joueur à l'ouverture de Winton : il arrive en se dandinant, tape du pied, brandit son épée en soufflant de la fumée, puis s'efface.
 
