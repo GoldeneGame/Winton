@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"] // pas de fenêtre console
 
 mod app;
+mod banner;
 mod dragon;
 mod penguin;
 mod model;

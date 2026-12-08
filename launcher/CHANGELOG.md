@@ -3,6 +3,9 @@
 Les nouveautés de chaque version sont affichées dans le launcher avant la mise à jour.
 
 ## 1.4.0
+- Les jeux sont présentés en étendards, aux couleurs de chacun : ils ondulent au survol, claquent au clic et se teignent pendant le téléchargement.
+- Les boutons du panneau de droite ont tous le même style, et le panneau tient en entier dans la fenêtre.
+- Le tri A–Z / Récents et la mention « Jamais lancé » ont été retirés.
 - Winton se télécharge aussi avec tous ses jeux déjà installés (winton-complet-windows.zip) : on peut jouer tout de suite, seules les mises à jour suivantes sont téléchargées.
 
 ## 1.3.2

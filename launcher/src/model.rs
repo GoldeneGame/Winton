@@ -65,6 +65,9 @@ pub struct Managed {
     /// ou adresse web. Affiché dès le premier lancement, avant même que le jeu soit installé.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub logo: String,
+    /// Couleur de l'étendard du jeu (« #RRGGBB ») ; à défaut, une teinte héraldique tirée du nom.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub couleur: String,
 }
 
 impl Managed {
@@ -315,15 +318,6 @@ impl Game {
         self.added_at.map(|d| d.format("%d/%m/%Y").to_string()).unwrap_or_else(|| "—".into())
     }
 
-    pub fn card_subtitle(&self) -> String {
-        if self.last_played.is_none() {
-            "Jamais lancé".into()
-        } else if self.play_seconds >= 60.0 {
-            format!("{} de jeu", format_duration(self.play_seconds))
-        } else {
-            format!("Lancé {}", self.last_played_text().to_lowercase())
-        }
-    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -364,20 +358,6 @@ pub fn initial_of(name: &str) -> String {
         .next()
         .map(|c| c.to_uppercase().collect())
         .unwrap_or_else(|| "?".into())
-}
-
-pub fn format_duration(seconds: f64) -> String {
-    if seconds < 1.0 {
-        return "0 min".into();
-    }
-    let mins = (seconds / 60.0).floor() as u64;
-    if mins == 0 {
-        "< 1 min".into()
-    } else if mins < 60 {
-        format!("{mins} min")
-    } else {
-        format!("{} h {:02}", mins / 60, mins % 60)
-    }
 }
 
 /// « LaTaverne » -> « La Taverne », « mon_jeu » -> « mon jeu ».

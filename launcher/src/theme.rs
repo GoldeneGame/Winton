@@ -435,30 +435,23 @@ pub fn grand_button(ui: &mut Ui, size: egui::Vec2, text: &str, fill: Color32) ->
     resp
 }
 
-/// Pastille de tri (A–Z, Récents…) : une bannière dorée quand elle est choisie.
-pub fn pill(ui: &mut Ui, text: &str, selected: bool) -> Response {
-    let galley = ui.painter().layout_no_wrap(text.to_string(), heading_font(12.5), TEXT);
-    let size = galley.size() + vec2(30.0, 14.0);
+
+/// Bouton secondaire : même cadre doré que le grand bouton, sur fond sombre (actions qui ne sont pas la principale).
+pub fn secondary_button(ui: &mut Ui, size: egui::Vec2, text: &str) -> Response {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     let p = ui.painter();
-    let color = if selected { GOLD_BRIGHT } else if resp.hovered() { TEXT } else { SUB };
-    if selected || resp.hovered() {
-        // bannière à queues d'aronde
-        let (l, r, t, b, cy) = (rect.left(), rect.right(), rect.top(), rect.bottom(), rect.center().y);
-        let notch = 6.0;
-        let pts = vec![
-            pos2(l, t), pos2(r, t), pos2(r - notch, cy), pos2(r, b), pos2(l, b), pos2(l + notch, cy),
-        ];
-        let fill = if selected { Color32::from_rgb(0x5A, 0x16, 0x14) } else { Color32::from_rgb(0x30, 0x21, 0x15) };
-        // remplissage en deux trapèzes convexes
-        p.add(Shape::convex_polygon(vec![pts[0], pts[1], pts[2], pts[5]], fill, Stroke::NONE));
-        p.add(Shape::convex_polygon(vec![pts[5], pts[2], pts[3], pts[4]], fill, Stroke::NONE));
-        if selected {
-            p.add(Shape::closed_line(pts, Stroke::new(1.0_f32, GOLD)));
-        }
-    }
-    p.galley_with_override_text_color(rect.center() - galley.size() / 2.0, galley, color);
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    let hot = resp.hovered() && ui.is_enabled();
+    let base = Color32::from_rgb(0x2E, 0x1F, 0x14);
+    p.rect_filled(rect.translate(vec2(0.0, 2.0)), 3.0, Color32::from_black_alpha(110));
+    vertical_gradient(p, rect, if hot { base.gamma_multiply(1.4) } else { base }, Color32::from_rgb(0x1A, 0x11, 0x0A));
+    ornate_frame(p, rect, if hot { GOLD } else { GOLD_DIM }, 3.0);
+    let color = if !ui.is_enabled() { GOLD_DIM } else if hot { GOLD_BRIGHT } else { GOLD };
+    let galley = ui.painter().layout_no_wrap(text.to_string(), heading_font(15.0), color);
+    let pos = rect.center() - galley.size() / 2.0;
+    p.galley(pos + vec2(0.0, 1.0), galley.clone(), Color32::from_black_alpha(160));
+    p.galley_with_override_text_color(pos, galley, color);
+    resp
 }
 
 // ------------------------------------------------------------------ visuels de jeu

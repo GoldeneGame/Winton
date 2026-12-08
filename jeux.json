@@ -6,7 +6,8 @@
     "joinable": true,
     "host": ["MJ", "le MJ", "au MJ"],
     "window_join_from": 10,
-    "logo": "logos/la-taverne.png"
+    "logo": "logos/la-taverne.png",
+    "couleur": "#6B1A22"
   },
   {
     "repo": "GoldeneGame/Loup-Garou",
@@ -15,6 +16,7 @@
     "joinable": true,
     "host": ["hôte", "l'hôte", "à l'hôte"],
     "window_join_from": 7,
-    "logo": "logos/la-nuit-des-loups.png"
+    "logo": "logos/la-nuit-des-loups.png",
+    "couleur": "#1F2C4C"
   }
 ]

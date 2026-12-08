@@ -1,5 +1,6 @@
 //! Interface du launcher.
 
+use crate::banner;
 use crate::model::{self, Game, LauncherData, Store};
 use crate::theme::{
     self, bold_font, heading_font, title_font, Surface, ACCENT, DANGER, GOLD, GOLD_BRIGHT, GOLD_DIM, INK, INK_SUB,
@@ -9,7 +10,7 @@ use crate::updater::{self, Release};
 use crate::win;
 
 use eframe::egui::{
-    self, pos2, vec2, Align, Align2, Button, Color32, FontId, Frame, Key, Layout, Margin, Rect, RichText, Rounding,
+    self, pos2, vec2, Align, Align2, Button, Color32, Frame, Key, Layout, Margin, Rect, RichText,
     ScrollArea, Sense, Shape, Stroke, TextEdit, TextureHandle, Ui,
 };
 
@@ -186,6 +187,8 @@ pub struct LauncherApp {
     last_launch: Option<(String, Instant)>,
     // Suivi des jeux en cours (les threads de surveillance renvoient (id, secondes jouées)).
     running: HashMap<String, usize>,
+    /// Étendards qui claquent (clic, fin d'installation) : instant du début ; -1 = à démarrer à la prochaine image.
+    snaps: HashMap<String, f64>,
     running_count: Arc<AtomicUsize>,
     minimized_by_us: Arc<AtomicBool>,
     hwnd: Arc<AtomicIsize>,
@@ -250,6 +253,7 @@ impl LauncherApp {
             actions: Vec::new(),
             last_launch: None,
             running: HashMap::new(),
+            snaps: HashMap::new(),
             running_count: Arc::new(AtomicUsize::new(0)),
             minimized_by_us: Arc::new(AtomicBool::new(false)),
             hwnd: Arc::new(AtomicIsize::new(0)),
@@ -283,18 +287,11 @@ impl LauncherApp {
         }
     }
 
-    /// Indices des jeux affichés, triés.
+    /// Indices des jeux affichés, par ordre alphabétique.
     fn visible(&self) -> Vec<usize> {
         let games = &self.data.games;
         let mut v: Vec<usize> = (0..games.len()).collect();
-        v.sort_by(|&a, &b| {
-            let (a, b) = (&games[a], &games[b]);
-            let primary = match self.data.sort.as_str() {
-                "recent" => b.last_played.cmp(&a.last_played),
-                _ => std::cmp::Ordering::Equal,
-            };
-            primary.then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-        });
+        v.sort_by_key(|&i| games[i].name.to_lowercase());
         v
     }
 
@@ -666,6 +663,8 @@ impl LauncherApp {
                             }
                             self.status = format!("« {} » est à jour ({tag}).", g.name);
                         }
+                        // L'étendard claque : le jeu est prêt.
+                        self.snaps.insert(id.clone(), -1.0);
                         self.updates.insert(id, Upd::UpToDate(tag));
                         self.save();
                     }
@@ -820,7 +819,6 @@ impl LauncherApp {
     // ------------------------------------------------------------------ panneaux
 
     fn header(&mut self, ctx: &egui::Context, enabled: bool) {
-        let mut sort_changed = false;
         let margin = Margin { left: 24.0, right: 24.0, top: 14.0, bottom: 17.0 };
         egui::TopBottomPanel::top("header")
             .show_separator_line(false)
@@ -835,24 +833,12 @@ impl LauncherApp {
 
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             self.update_button(ui);
-                            ui.add_space(16.0);
-                            for (key, label) in [("recent", "Récents"), ("name", "A – Z")] {
-                                // Ancien tri « temps de jeu » enregistré : affiché comme A – Z.
-                                let active = self.data.sort == key || (key == "name" && self.data.sort != "recent");
-                                if theme::pill(ui, label, active).clicked() && self.data.sort != key {
-                                    self.data.sort = key.into();
-                                    sort_changed = true;
-                                }
-                            }
                         });
                     });
                 });
                 });
                 theme::gold_rule(ui.painter(), full.left(), full.right(), full.bottom() - 2.5);
             });
-        if sort_changed {
-            self.save();
-        }
     }
 
     fn footer(&mut self, ctx: &egui::Context, enabled: bool) {
@@ -916,9 +902,9 @@ impl LauncherApp {
 
                     ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                         let w = ui.available_width();
-                        let (rect, _) = ui.allocate_exact_size(vec2(w, 220.0), Sense::hover());
+                        let (rect, _) = ui.allocate_exact_size(vec2(w, 170.0), Sense::hover());
                         ui.painter().rect_filled(rect.translate(vec2(0.0, 4.0)), 3.0, Color32::from_black_alpha(90));
-                        theme::paint_art(ui, rect, cover.as_ref(), icon.as_ref(), &g.initial(), 3.0, 96.0, 0.0);
+                        theme::paint_art(ui, rect, cover.as_ref(), icon.as_ref(), &g.initial(), 3.0, 84.0, 0.0);
                         theme::ornate_frame(ui.painter(), rect, GOLD, 5.0);
                         ui.add_space(12.0);
                         ui.vertical_centered(|ui| {
@@ -946,8 +932,7 @@ impl LauncherApp {
                             if g.joinable() {
                                 ui.add_space(8.0);
                                 let (_, le_hote, _) = g.host();
-                                let join = ui
-                                    .add(theme::filled_button("Rejoindre une partie", PLAY).min_size(vec2(w, 38.0)))
+                                let join = theme::secondary_button(ui, vec2(w, 40.0), "Rejoindre une partie")
                                     .on_hover_text(format!("Colle le lien envoyé par {le_hote} : la partie s'ouvre dans ton navigateur."));
                                 if join.clicked() {
                                     self.actions.push(Action::AskJoin(g.id.clone()));
@@ -971,8 +956,7 @@ impl LauncherApp {
                             } else {
                                 format!("Héberger la partie ({hote})")
                             };
-                            let host = ui
-                                .add(theme::filled_button(&text, if running { RUNNING } else { ACCENT }).min_size(vec2(w, 38.0)))
+                            let host = theme::secondary_button(ui, vec2(w, 40.0), &text)
                                 .on_hover_text(format!(
                                     "Réservé {au_hote} : ton PC devient le serveur de la partie.\nEnvoie ensuite le lien affiché aux joueurs."
                                 ));
@@ -1032,11 +1016,10 @@ impl LauncherApp {
                         let locked = g.source.is_some();
                         ui.horizontal(|ui| {
                             let bw = if locked { w } else { (w - 8.0) / 2.0 };
-                            if !locked && ui.add_sized([bw, 34.0], Button::new("Modifier")).on_hover_text("F2").clicked() {
+                            if !locked && theme::secondary_button(ui, vec2(bw, 34.0), "Modifier").on_hover_text("F2").clicked() {
                                 self.actions.push(Action::Edit(g.id.clone()));
                             }
-                            if ui
-                                .add_sized([bw, 34.0], Button::new("Dossier"))
+                            if theme::secondary_button(ui, vec2(bw, 34.0), "Dossier")
                                 .on_hover_text("Ouvrir l'emplacement du jeu")
                                 .clicked()
                             {
@@ -1150,7 +1133,7 @@ impl LauncherApp {
                     return;
                 }
                 ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                    ui.spacing_mut().item_spacing = vec2(20.0, 20.0);
+                    ui.spacing_mut().item_spacing = vec2(26.0, 22.0);
                     // marge pour que les ornements des cadres ne soient pas rognés
                     Frame::none().inner_margin(Margin::same(8.0)).show(ui, |ui| {
                         ui.horizontal_wrapped(|ui| {
@@ -1184,113 +1167,90 @@ impl LauncherApp {
     }
 
     fn card(&mut self, ui: &mut Ui, index: usize) {
-        let size = vec2(180.0, 252.0);
-        let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+        let (rect, resp) = ui.allocate_exact_size(banner::SIZE, Sense::click());
         let g = &self.data.games[index];
         let id = g.id.clone();
+        let ctx = ui.ctx().clone();
+        let hover = ctx.animate_bool_with_time(ui.id().with(("survol", &id)), resp.hovered(), 0.25);
+        let selected = self.selected.as_deref() == Some(id.as_str());
+        let chosen = ctx.animate_bool_with_time(ui.id().with(("choisi", &id)), selected, 0.2);
+        let emblem = banner::emblem_center(rect, hover);
+        let on_emblem = resp.hover_pos().is_some_and(|pos| pos.distance(emblem) <= 36.0);
 
         if ui.is_rect_visible(rect) {
-            let (name, sub, initial) = (g.name.clone(), g.card_subtitle(), g.initial());
-            let (cover_path, game) = (model::resolve(&g.cover_path), g.clone());
-            let ctx = ui.ctx().clone();
-            let cover = self.tex.cover(&ctx, &cover_path);
+            let (name, initial, game) = (g.name.clone(), g.initial(), g.clone());
+            let cloth = banner::cloth_color(&g.managed().map(|m| m.couleur).unwrap_or_default(), &g.name);
             let icon = self.art_icon(&ctx, &game);
-
-            ui.painter().rect_filled(rect.translate(vec2(0.0, 5.0)).expand(1.0), 4.0, Color32::from_black_alpha(130));
-            theme::paint_art(ui, rect, cover.as_ref(), icon.as_ref(), &initial, 3.0, 80.0, -25.0);
-
-            // Dégradé + plaque de nom en bas de la carte
-            let p = ui.painter();
-            let dark = Color32::from_rgba_unmultiplied(0x0E, 0x08, 0x05, 235);
-            let grad_bottom = rect.bottom() - 12.0;
-            theme::vertical_gradient(
-                p,
-                Rect::from_min_max(pos2(rect.left(), rect.bottom() - 100.0), pos2(rect.right(), grad_bottom)),
-                Color32::TRANSPARENT,
-                dark,
-            );
-            p.rect_filled(
-                Rect::from_min_max(pos2(rect.left(), grad_bottom), rect.max),
-                Rounding { nw: 0.0, ne: 0.0, sw: 3.0, se: 3.0 },
-                dark,
-            );
-            theme::paint_divider(p, rect.left() + 18.0, rect.right() - 18.0, rect.bottom() - 60.0, GOLD_DIM, 3.5);
-            let name_g = theme::truncated(ui, &name, heading_font(14.5), GOLD_BRIGHT, size.x - 24.0);
-            p.galley(pos2(rect.center().x - name_g.size().x / 2.0, rect.bottom() - 50.0), name_g, GOLD_BRIGHT);
-            let sub_color = Color32::from_rgb(0xC4, 0xAE, 0x86);
-            let sub_g = theme::truncated(ui, &sub, FontId::proportional(12.0), sub_color, size.x - 24.0);
-            p.galley(pos2(rect.center().x - sub_g.size().x / 2.0, rect.bottom() - 28.0), sub_g, sub_color);
-
-            if self.running.contains_key(&id) {
-                let badge = theme::truncated(ui, "EN COURS", heading_font(10.5), TEXT, 200.0);
-                let br = Rect::from_min_size(rect.min + vec2(12.0, 12.0), badge.size() + vec2(18.0, 8.0));
-                p.rect_filled(br, 2.0, RUNNING);
-                p.rect_stroke(br, 2.0, Stroke::new(1.0_f32, GOLD));
-                p.galley(br.min + vec2(9.0, 4.0), badge, TEXT);
-            }
-            // Jeu de la liste pas encore installé : bouton « INSTALLER » sur la carte.
-            let to_install = self.data.games[index].source.is_some() && !self.data.games[index].installed();
-            let upd_badge = match self.updates.get(&id) {
-                Some(Upd::Downloading { done, total, .. }) => {
-                    let pct = if *total > 0 { done.load(SeqCst) * 100 / total } else { 0 };
-                    ui.ctx().request_repaint_after(Duration::from_millis(150));
-                    Some(format!("TÉLÉCHARGEMENT {pct} %"))
-                }
-                _ if to_install && self.install_queued.contains(&id) => Some("INSTALLATION…".to_string()),
-                _ if to_install => Some("INSTALLER".to_string()),
+            let to_install = game.source.is_some() && !game.installed();
+            let progress = match self.updates.get(&id) {
+                Some(Upd::Downloading { done, total, .. }) => Some(if *total > 0 { done.load(SeqCst) as f32 / *total as f32 } else { 0.0 }),
                 _ => None,
             };
-            if let Some(text) = upd_badge {
-                let clickable = text == "INSTALLER";
-                let badge = theme::truncated(ui, &text, heading_font(clickable.then_some(12.5).unwrap_or(10.5)), INK, 200.0);
-                let pad = if clickable { vec2(24.0, 12.0) } else { vec2(18.0, 8.0) };
-                let br = Rect::from_min_size(
-                    pos2(rect.right() - 12.0 - badge.size().x - pad.x, rect.top() + 12.0),
-                    badge.size() + pad,
-                );
-                let hovered = clickable && {
+            let time = ui.input(|i| i.time);
+            if let Some(t) = self.snaps.get_mut(&id).filter(|t| **t < 0.0) {
+                *t = time;
+            }
+            let look = banner::Look {
+                cloth,
+                icon: icon.as_ref(),
+                initial: &initial,
+                name: &name,
+                hover,
+                selected: chosen,
+                snap_age: self.snaps.get(&id).map(|t| (time - t) as f32),
+                time: time as f32,
+                progress,
+                faded: to_install && progress.is_none(),
+                seal: resp.hovered().then_some(on_emblem),
+            };
+            banner::paint(ui, rect, &look);
+            if banner::animating(&look) || progress.is_some() {
+                ctx.request_repaint_after(Duration::from_millis(16));
+            } else if self.snaps.get(&id).is_some() {
+                self.snaps.remove(&id);
+            }
+
+            // Étiquette sous le nom : en cours, installer, progression du téléchargement.
+            let badge = if self.running.contains_key(&id) {
+                Some(("EN COURS".to_string(), RUNNING, TEXT, false))
+            } else if let Some(frac) = progress {
+                Some((format!("TÉLÉCHARGEMENT {:.0} %", frac * 100.0), Color32::from_rgb(0x2A, 0x1C, 0x12), GOLD_BRIGHT, false))
+            } else if to_install && self.install_queued.contains(&id) {
+                Some(("INSTALLATION…".to_string(), Color32::from_rgb(0x2A, 0x1C, 0x12), GOLD_BRIGHT, false))
+            } else if to_install {
+                Some(("INSTALLER".to_string(), GOLD_BRIGHT, INK, true))
+            } else {
+                None
+            };
+            if let Some((text, fill, ink, clickable)) = badge {
+                let galley = theme::truncated(ui, &text, heading_font(if clickable { 12.5 } else { 10.5 }), ink, 200.0);
+                let pad = if clickable { vec2(26.0, 12.0) } else { vec2(18.0, 8.0) };
+                let br = Rect::from_center_size(banner::badge_anchor(rect, hover), galley.size() + pad);
+                let hot = clickable && {
                     let b = ui
                         .interact(br, ui.id().with(("installer", &id)), Sense::click())
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .on_hover_text("Installer le jeu");
                     if b.clicked() {
+                        self.snaps.insert(id.clone(), time);
                         self.actions.push(Action::Select(id.clone()));
                         self.actions.push(Action::Update(id.clone()));
                     }
                     b.hovered()
                 };
                 let p = ui.painter();
-                p.rect_filled(br, 2.0, if hovered { Color32::WHITE } else { GOLD_BRIGHT });
-                p.rect_stroke(br, 2.0, Stroke::new(if clickable { 1.5_f32 } else { 1.0 }, Color32::from_rgb(0x5E, 0x44, 0x1C)));
-                p.galley(br.min + pad / 2.0, badge, INK);
+                p.rect_filled(br.translate(vec2(0.0, 2.0)), 2.0, Color32::from_black_alpha(120));
+                p.rect_filled(br, 2.0, if hot { Color32::WHITE } else { fill });
+                p.rect_stroke(br, 2.0, Stroke::new(1.0_f32, if clickable { Color32::from_rgb(0x5E, 0x44, 0x1C) } else { GOLD_DIM }));
+                p.galley(br.center() - galley.size() / 2.0, galley, ink);
             }
-        }
-
-        let circle = rect.center() - vec2(0.0, 20.0);
-        let on_circle = resp.hover_pos().is_some_and(|pos| pos.distance(circle) <= 30.0);
-        let selected = self.selected.as_deref() == Some(id.as_str());
-        if resp.hovered() {
-            let p = ui.painter();
-            p.rect_filled(rect, 3.0, Color32::from_black_alpha(70));
-            theme::wax_seal(p, circle, 30.0, on_circle);
-        }
-        if ui.is_rect_visible(rect) {
-            let p = ui.painter();
-            let gold = if selected {
-                GOLD_BRIGHT
-            } else if resp.hovered() {
-                GOLD
-            } else {
-                GOLD_DIM
-            };
-            if selected {
-                p.rect_stroke(rect.expand(3.0), 4.0, Stroke::new(3.0_f32, Color32::from_rgba_unmultiplied(0xF2, 0xD2, 0x7C, 70)));
-            }
-            theme::ornate_frame(p, rect, gold, 4.5);
         }
 
         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-        if resp.double_clicked() || (resp.clicked() && on_circle) {
+        if resp.clicked() || resp.double_clicked() {
+            self.snaps.insert(id.clone(), ui.input(|i| i.time));
+        }
+        if resp.double_clicked() || (resp.clicked() && on_emblem) {
             self.actions.push(Action::Select(id.clone()));
             let a = self.primary_action(&id);
             self.actions.push(a);
